@@ -274,7 +274,20 @@ class SaleDao {
       // Positive qty = sale → decrement stock
       // Negative qty = return → DO NOT touch stock here (processReturn handles it)
       for (final item in items) {
-        await txn.insert('sale_items', item.toMap(),
+        final itemMap = item.toMap();
+        if (item.costPrice == 0) {
+          // Not supplied → snapshot the product's current cost price.
+          final pr = await txn.query('products',
+              columns: ['cost_price'],
+              where: 'id = ?',
+              whereArgs: [item.productId],
+              limit: 1);
+          if (pr.isNotEmpty) {
+            itemMap['cost_price'] =
+                (pr.first['cost_price'] as num?)?.toDouble() ?? 0;
+          }
+        }
+        await txn.insert('sale_items', itemMap,
             conflictAlgorithm: ConflictAlgorithm.replace);
         if (item.quantity > 0) {
           await txn.rawUpdate(
@@ -387,6 +400,54 @@ class SaleDao {
         'SELECT SUM(total) as total FROM sales ${where['clause']}',
         where['args'] as List);
     return (res.first['total'] as num? ?? 0).toDouble();
+  }
+
+  /// REAL profit on goods for a period:
+  ///   Σ over sales of ( total − tax − cost of the items sold )
+  /// Returns are stored as sales with a negative total and negative item
+  /// quantities, so they subtract automatically: a returned item removes
+  /// its sale price AND adds back its cost → net profit from it = 0.
+  /// Expenses are NOT included here (reports subtract them separately).
+  Future<double> grossProfit({DateTime? from, DateTime? to}) async {
+    final db = await _db;
+    final hasRange = from != null && to != null;
+    final res = await db.rawQuery('''
+      SELECT COALESCE(SUM(s.total - s.tax_amount - COALESCE(c.cost, 0)), 0) AS profit
+      FROM sales s
+      LEFT JOIN (
+        SELECT sale_id, SUM(cost_price * quantity) AS cost
+        FROM sale_items GROUP BY sale_id
+      ) c ON c.sale_id = s.id
+      ${hasRange ? 'WHERE s.created_at >= ? AND s.created_at <= ?' : ''}
+    ''', hasRange ? [from.toIso8601String(), to.toIso8601String()] : []);
+    return (res.first['profit'] as num? ?? 0).toDouble();
+  }
+
+  /// Quantity already returned per productId for one original invoice
+  /// (return invoices are named RET-<invoice>, RET-<invoice>-2, …).
+  Future<Map<String, double>> returnedQtyByProduct(String invoiceNo) async {
+    final db = await _db;
+    final rows = await db.rawQuery('''
+      SELECT si.product_id AS pid, SUM(-si.quantity) AS qty
+      FROM sale_items si JOIN sales s ON s.id = si.sale_id
+      WHERE si.quantity < 0
+        AND (s.invoice_no = ? OR s.invoice_no LIKE ?)
+      GROUP BY si.product_id
+    ''', ['RET-$invoiceNo', 'RET-$invoiceNo-%']);
+    return {
+      for (final r in rows)
+        r['pid'] as String: (r['qty'] as num? ?? 0).toDouble()
+    };
+  }
+
+  /// Next free return invoice number for an original invoice.
+  Future<String> nextReturnInvoiceNo(String invoiceNo) async {
+    final db = await _db;
+    final res = await db.rawQuery(
+        'SELECT COUNT(*) AS n FROM sales WHERE invoice_no = ? OR invoice_no LIKE ?',
+        ['RET-$invoiceNo', 'RET-$invoiceNo-%']);
+    final n = (res.first['n'] as num? ?? 0).toInt();
+    return n == 0 ? 'RET-$invoiceNo' : 'RET-$invoiceNo-${n + 1}';
   }
 
   Future<Map<String, double>> revenueByPaymentMethod(

@@ -212,7 +212,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                         'Rs ${_fmt(ctrl.monthlyExpenses.value)}',
                         AppColors.primary,
                         Icons.account_balance_rounded),
-                    _kpi('Net Profit', 'Rs ${_fmt(ctrl.todayProfit.value)}',
+                    _kpi('Today Profit', 'Rs ${_fmt(ctrl.todayProfit.value)}',
                         const Color(0xFF00C896), Icons.show_chart_rounded),
                     _kpi('Pending Kata', 'Rs ${_fmt(ctrl.pendingKata.value)}',
                         AppColors.orange, Icons.book_rounded),

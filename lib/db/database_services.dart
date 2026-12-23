@@ -542,6 +542,16 @@ class DatabaseService {
   Future<double> getTotalRevenue({DateTime? from, DateTime? to}) =>
       _saleDao.totalRevenue(from: from, to: to);
 
+  /// Real profit on goods (sale price − cost, returns netted out).
+  Future<double> getGrossProfit({DateTime? from, DateTime? to}) =>
+      _saleDao.grossProfit(from: from, to: to);
+
+  Future<Map<String, double>> getReturnedQty(String invoiceNo) =>
+      _saleDao.returnedQtyByProduct(invoiceNo);
+
+  Future<String> nextReturnInvoiceNo(String invoiceNo) =>
+      _saleDao.nextReturnInvoiceNo(invoiceNo);
+
   Future<Map<String, double>> getRevenueByPaymentMethod(
           {DateTime? from, DateTime? to}) =>
       _saleDao.revenueByPaymentMethod(from: from, to: to);

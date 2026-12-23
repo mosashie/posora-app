@@ -492,6 +492,7 @@ class PosController extends GetxController {
                 quantity: ci.quantity,
                 discountPct: ci.discount,
                 subtotal: ci.subtotal,
+                costPrice: ci.product.costPrice, // ← real profit
               ))
           .toList();
 

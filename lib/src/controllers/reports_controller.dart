@@ -65,6 +65,7 @@ class ReportController extends GetxController {
   final _cashRevenue = 0.0.obs;
   final _kataRevenue = 0.0.obs;
   final _totalExpenses = 0.0.obs;
+  final _grossProfit = 0.0.obs; // sale price − cost price, returns netted out
   final _totalKataOutstanding = 0.0.obs;
   final _chartData = <ChartPoint>[].obs;
   final _paymentBreakdown = <PaymentBreakdown>[].obs;
@@ -83,7 +84,9 @@ class ReportController extends GetxController {
   double get cashRevenue => _cashRevenue.value;
   double get kataRevenue => _kataRevenue.value;
   double get totalExpenses => _totalExpenses.value;
-  double get netProfit => _totalRevenue.value - _totalExpenses.value;
+  double get grossProfit => _grossProfit.value;
+  // Net profit = real profit on goods − expenses (NOT revenue − expenses).
+  double get netProfit => _grossProfit.value - _totalExpenses.value;
   double get profitMargin =>
       _totalRevenue.value > 0 ? (netProfit / _totalRevenue.value * 100) : 0;
   double get totalKataOutstanding => _totalKataOutstanding.value;
@@ -272,6 +275,7 @@ class ReportController extends GetxController {
 
       final revTotal = allSales.fold(0.0, (s, sale) => s + sale.total);
       _totalRevenue.value = revTotal;
+      _grossProfit.value = await _db.getGrossProfit(from: from, to: to);
 
       // Cash vs kata
       _cashRevenue.value = allSales
@@ -358,8 +362,10 @@ class ReportController extends GetxController {
               from: startOfDay(day), to: endOfDay(day));
           final exp =
               await _db.getExpensesTotal(startOfDay(day), endOfDay(day));
+          final gp = await _db.getGrossProfit(
+              from: startOfDay(day), to: endOfDay(day));
           return ChartPoint(
-              label: days[i], revenue: rev, expenses: exp, profit: rev - exp);
+              label: days[i], revenue: rev, expenses: exp, profit: gp - exp);
         }));
 
       case ReportPeriod.month:
@@ -372,8 +378,10 @@ class ReportController extends GetxController {
           final rev =
               await _db.getTotalRevenue(from: wStart, to: endOfDay(wEnd));
           final exp = await _db.getExpensesTotal(wStart, endOfDay(wEnd));
+          final gp =
+              await _db.getGrossProfit(from: wStart, to: endOfDay(wEnd));
           return ChartPoint(
-              label: wk[i], revenue: rev, expenses: exp, profit: rev - exp);
+              label: wk[i], revenue: rev, expenses: exp, profit: gp - exp);
         }));
 
       case ReportPeriod.year:
@@ -396,8 +404,9 @@ class ReportController extends GetxController {
           final mEnd = endOfMonth(mStart);
           final rev = await _db.getTotalRevenue(from: mStart, to: mEnd);
           final exp = await _db.getExpensesTotal(mStart, mEnd);
+          final gp = await _db.getGrossProfit(from: mStart, to: mEnd);
           return ChartPoint(
-              label: ml[i], revenue: rev, expenses: exp, profit: rev - exp);
+              label: ml[i], revenue: rev, expenses: exp, profit: gp - exp);
         }));
     }
   }

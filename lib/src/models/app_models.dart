@@ -530,6 +530,10 @@ class SaleItemModel {
   final double discountPct;
   final double subtotal;
 
+  /// Product cost price per unit AT THE TIME OF SALE (0 = unknown; the DAO
+  /// fills it from the product when saving). Used for real profit.
+  final double costPrice;
+
   const SaleItemModel({
     required this.id,
     required this.saleId,
@@ -539,6 +543,7 @@ class SaleItemModel {
     required this.quantity,
     this.discountPct = 0,
     required this.subtotal,
+    this.costPrice = 0,
   });
 
   // ← NEW: "0.5" not "0.500", "2" not "2.0"
@@ -553,6 +558,7 @@ class SaleItemModel {
         'quantity': quantity,
         'discount_pct': discountPct,
         'subtotal': subtotal,
+        'cost_price': costPrice,
       };
 
   factory SaleItemModel.fromMap(Map<String, dynamic> m) => SaleItemModel(
@@ -565,6 +571,7 @@ class SaleItemModel {
             (m['quantity'] as num).toDouble(), // ← CHANGED: parses int or real
         discountPct: (m['discount_pct'] as num).toDouble(),
         subtotal: (m['subtotal'] as num).toDouble(),
+        costPrice: (m['cost_price'] as num?)?.toDouble() ?? 0,
       );
 }
 

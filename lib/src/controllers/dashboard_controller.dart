@@ -74,10 +74,11 @@ class DashboardController extends GetxController {
       final todaySalesList = await _db.getSalesByDateRange(today, todayEnd);
       final todayTotal = todaySalesList.fold(0.0, (s, sale) => s + sale.total);
       todaySales.value = todayTotal;
-      profitMargin.value = 27.2; // real: query cost prices
-
-      // Today profit (simplified — use margin from settings)
-      todayProfit.value = todayTotal * 0.272;
+      // REAL profit: sale price − cost price of what was sold, with
+      // returns netted out (see SaleDao.grossProfit).
+      final todayGP = await _db.getGrossProfit(from: today, to: todayEnd);
+      todayProfit.value = todayGP;
+      profitMargin.value = todayTotal > 0 ? (todayGP / todayTotal * 100) : 0;
 
       // vs yesterday
       final yesterday = today.subtract(const Duration(days: 1));
@@ -118,7 +119,7 @@ class DashboardController extends GetxController {
         final dayEnd = endOfDay(day);
         final sales = await _db.getSalesByDateRange(day, dayEnd);
         final rev = sales.fold(0.0, (s, sale) => s + sale.total);
-        final profit = rev * 0.272;
+        final profit = await _db.getGrossProfit(from: day, to: dayEnd);
         weekData.add({
           'day': dayLabels[day.weekday - 1],
           'revenue': rev,

@@ -14,8 +14,9 @@ class DatabaseHelper {
   Stream<String> get onChange => _changeController.stream;
   void notifyChange(String table) => _changeController.add(table);
 
-  // ← CHANGED: v6 adds purchase_orders + purchase_order_items
-  static const int _version = 6;
+  // v6 adds purchase_orders + purchase_order_items
+  // v7 adds sale_items.cost_price (real profit + returns)
+  static const int _version = 7;
   static const String _dbName = 'dukanpos.db';
 
   Future<Database> get database async {
@@ -202,6 +203,24 @@ class DatabaseHelper {
     if (oldVersion < 6) {
       // purchase_orders + purchase_order_items — handled by onOpen
     }
+    if (oldVersion < 7) {
+      // Cost price captured on every sale line at the moment of sale, so
+      // profit stays correct even if a product's cost changes later.
+      try {
+        await db.execute(
+            'ALTER TABLE sale_items ADD COLUMN cost_price REAL NOT NULL DEFAULT 0');
+      } catch (_) {}
+      // Old rows have no saved cost — best effort: use the product's
+      // CURRENT cost price (can't know the historical one).
+      try {
+        await db.execute('''
+          UPDATE sale_items
+          SET cost_price = COALESCE(
+            (SELECT p.cost_price FROM products p WHERE p.id = sale_items.product_id), 0)
+          WHERE cost_price = 0
+        ''');
+      } catch (_) {}
+    }
   }
 
   void _createTables(Batch b) {
@@ -279,7 +298,7 @@ class DatabaseHelper {
         id TEXT PRIMARY KEY, sale_id TEXT NOT NULL, product_id TEXT NOT NULL,
         product_name TEXT NOT NULL, unit_price REAL NOT NULL,
         quantity INTEGER NOT NULL, discount_pct REAL NOT NULL DEFAULT 0,
-        subtotal REAL NOT NULL,
+        subtotal REAL NOT NULL, cost_price REAL NOT NULL DEFAULT 0,
         FOREIGN KEY (sale_id)    REFERENCES sales(id)    ON DELETE CASCADE,
         FOREIGN KEY (product_id) REFERENCES products(id)
       )

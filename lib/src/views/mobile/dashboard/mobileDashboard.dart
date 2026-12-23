@@ -52,7 +52,7 @@ class MobileDashboard extends StatelessWidget {
             }),
             const SizedBox(height: 10),
             Obx(() => Row(children: [
-                  _kpi('Net Profit', 'Rs ${_fmt(ctrl.todayProfit.value)}',
+                  _kpi('Today Profit', 'Rs ${_fmt(ctrl.todayProfit.value)}',
                       Icons.account_balance_rounded, AppColors.primary,
                       flex: 2),
                   const SizedBox(width: 10),

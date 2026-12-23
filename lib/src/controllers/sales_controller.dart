@@ -167,6 +167,29 @@ class SalesController extends GetxController {
     }
 
     final originalSale = saleWithItems.sale;
+
+    // Guard: never return more than was sold minus what was already returned
+    // on earlier returns of this same invoice.
+    final alreadyReturned = await _db.getReturnedQty(originalSale.invoiceNo);
+    for (final entry in returnItems.entries) {
+      if (entry.value <= 0) continue;
+      final sold = saleWithItems.items
+          .where((i) => i.productId == entry.key)
+          .fold<double>(0, (s, i) => s + i.quantity);
+      final left = sold - (alreadyReturned[entry.key] ?? 0);
+      if (entry.value > left + 0.0001) {
+        final name = saleWithItems.items
+                .firstWhereOrNull((i) => i.productId == entry.key)
+                ?.productName ??
+            'item';
+        Get.snackbar('❌ Cannot return',
+            '$name: only ${left < 0 ? 0 : left} left to return on this invoice.',
+            backgroundColor: const Color(0xFF2A1A1A),
+            colorText: const Color(0xFFFF4D6A));
+        return;
+      }
+    }
+
     // Apply proportional discount if any
     if (originalSale.discountPct > 0) {
       refundAmount *= (1 - originalSale.discountPct / 100);
@@ -186,7 +209,10 @@ class SalesController extends GetxController {
 
       // 2. Create refund sale record
       final refundId = newId();
-      final refundInvoice = 'RET-${originalSale.invoiceNo}';
+      // Unique per return (RET-INV-1001, RET-INV-1001-2, …). invoice_no is
+      // UNIQUE and sales are saved with REPLACE, so a fixed name made a 2nd
+      // return silently overwrite the 1st one's record.
+      final refundInvoice = await _db.nextReturnInvoiceNo(originalSale.invoiceNo);
       final refundSale = SaleModel(
         id: refundId,
         invoiceNo: refundInvoice,
@@ -216,6 +242,7 @@ class SalesController extends GetxController {
           unitPrice: orig?.unitPrice ?? 0,
           quantity: -e.value.toDouble(), // negative = return
           subtotal: -((orig?.unitPrice ?? 0) * e.value),
+          costPrice: orig?.costPrice ?? 0, // same cost as the original sale
         );
       }).toList();
 
