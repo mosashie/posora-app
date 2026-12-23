@@ -1,0 +1,160 @@
+import 'dart:io';
+import 'package:flutter/material.dart';
+import 'package:get/get.dart';
+import 'package:posora/src/controllers/customer_controller.dart';
+import 'package:posora/src/controllers/dashboard_controller.dart';
+import 'package:posora/src/controllers/expense_controller.dart';
+import 'package:posora/src/controllers/notification_controller.dart';
+import 'package:posora/src/controllers/pos_controller.dart';
+import 'package:posora/src/controllers/product_controller.dart';
+
+import 'package:posora/src/controllers/reports_controller.dart';
+import 'package:posora/src/controllers/sales_controller.dart';
+import 'package:posora/src/controllers/settings_controller.dart';
+import 'package:posora/src/controllers/supplier_controller.dart';
+import 'package:posora/src/views/customer/customer_screen.dart';
+import 'package:posora/src/views/expenses/expense_screen.dart';
+
+import 'package:posora/src/views/home/dashboard_screen.dart';
+import 'package:posora/src/views/kata/kata_screen.dart';
+import 'package:posora/src/views/pos/pos_screen.dart';
+import 'package:posora/src/views/product/product_screen.dart';
+
+import 'package:posora/src/views/reports/reports_screen.dart';
+import 'package:posora/src/views/sales/sales_screen.dart';
+
+import 'package:posora/src/views/settings/pin_lock_screen.dart';
+import 'package:posora/src/views/settings/settings_screen.dart';
+import 'package:posora/src/views/supplier/supplier_screen.dart';
+
+import 'package:posora/src/views/widget/app_side_bar.dart';
+
+class AppShell extends StatelessWidget {
+  const AppShell({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    // Register all controllers
+    Get.put(DashboardController(), permanent: true);
+    Get.put(PosController(), permanent: true);
+    Get.put(ProductsController(), permanent: true);
+    Get.put(CustomerController(), permanent: true);
+    Get.put(SalesController(), permanent: true);
+    Get.put(ExpenseController(), permanent: true);
+    Get.put(ReportController(), permanent: true);
+    Get.put(NotificationController(), permanent: true);
+    Get.put(SupplierController(), permanent: true); // ← NEW
+
+    final ctrl = Get.find<DashboardController>();
+
+    return Obx(() {
+      final settingsCtrl = Get.find<SettingsController>();
+      settingsCtrl.themeMode.value;
+
+      // PIN lock — blocks everything below until the correct PIN is
+      // entered this session. Reading both values here (not only inside
+      // PinLockScreen) means this same Obx automatically rebuilds and
+      // swaps back to the real app the instant sessionUnlocked flips true,
+      // with no extra navigation logic needed.
+      if (settingsCtrl.pinEnabled.value &&
+          !settingsCtrl.sessionUnlocked.value) {
+        return const PinLockScreen();
+      }
+
+      if (Platform.isIOS || Platform.isAndroid) {
+        return _mobileShell(ctrl);
+      }
+
+      return Scaffold(
+        backgroundColor: Colors.transparent,
+        body: Row(
+          children: [
+            AppSidebar(),
+            Expanded(child: _screenFor(ctrl.selectedNavIndex.value)),
+          ],
+        ),
+      );
+    });
+  }
+
+  Widget _screenFor(int index) {
+    switch (index) {
+      case 0:
+        return DashboardScreen();
+      case 1:
+        return const PosScreen();
+      case 2:
+        return ProductsScreen();
+      case 3:
+        return CustomersScreen();
+      case 4:
+        return const KataScreen();
+      case 5:
+        return SalesScreen();
+      case 6:
+        return const ReportsScreen();
+      case 7:
+        return ExpensesScreen();
+      case 8:
+        return SupplierScreen(); // ← NEW
+      case 9:
+        return SettingsScreen(); // ← shifted from 8
+      default:
+        return DashboardScreen();
+    }
+  }
+
+  Widget _mobileShell(DashboardController ctrl) {
+    return Scaffold(
+      backgroundColor: Colors.transparent,
+      body: _screenFor(ctrl.selectedNavIndex.value),
+      bottomNavigationBar: Obx(() => BottomNavigationBar(
+            currentIndex: _tabIndex(ctrl.selectedNavIndex.value),
+            onTap: (i) => ctrl.setNavIndex(_navIndex(i)),
+            type: BottomNavigationBarType.fixed,
+            items: const [
+              BottomNavigationBarItem(
+                  icon: Icon(Icons.dashboard_rounded), label: 'Home'),
+              BottomNavigationBarItem(
+                  icon: Icon(Icons.point_of_sale_rounded), label: 'POS'),
+              BottomNavigationBarItem(
+                  icon: Icon(Icons.people_rounded), label: 'Customers'),
+              BottomNavigationBarItem(
+                  icon: Icon(Icons.receipt_long_rounded), label: 'Sales'),
+              BottomNavigationBarItem(
+                  icon: Icon(Icons.settings_rounded), label: 'Settings'),
+            ],
+          )),
+    );
+  }
+
+  int _tabIndex(int navIndex) {
+    switch (navIndex) {
+      case 1:
+        return 1;
+      case 3:
+        return 2;
+      case 5:
+        return 3;
+      case 9:
+        return 4;
+      default:
+        return 0;
+    }
+  }
+
+  int _navIndex(int tabIndex) {
+    switch (tabIndex) {
+      case 1:
+        return 1;
+      case 2:
+        return 3;
+      case 3:
+        return 5;
+      case 4:
+        return 9;
+      default:
+        return 0;
+    }
+  }
+}
