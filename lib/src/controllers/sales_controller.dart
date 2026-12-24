@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:posora/db/database_helper.dart';
 import 'package:posora/db/database_services.dart';
+import 'package:posora/src/controllers/auth/auth_controller.dart';
 
 import 'package:posora/src/models/app_models.dart';
 import 'package:posora/utils/utils.dart';
@@ -228,6 +229,9 @@ class SalesController extends GetxController {
         paymentMethod: refundMethod,
         note: 'Return from ${originalSale.invoiceNo}. Reason: $reason',
         createdAt: DateTime.now(),
+        userId: Get.isRegistered<AuthController>() ? AuthController.to.userId : '',
+        userName:
+            Get.isRegistered<AuthController>() ? AuthController.to.userName : '',
       );
 
       final refundSaleItems =

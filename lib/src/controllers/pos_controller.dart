@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 import 'package:posora/db/database_services.dart';
+import 'package:posora/src/controllers/auth/auth_controller.dart';
+import 'package:posora/src/models/user_model.dart';
 import 'package:posora/src/models/app_models.dart';
 import 'package:posora/src/controllers/customer_controller.dart'
     show CustomerController;
@@ -479,6 +481,9 @@ class PosController extends GetxController {
         change: change > 0 ? change : 0,
         paymentMethod: method,
         createdAt: now,
+        userId: Get.isRegistered<AuthController>() ? AuthController.to.userId : '',
+        userName:
+            Get.isRegistered<AuthController>() ? AuthController.to.userName : '',
       );
 
       final items = cart
@@ -615,6 +620,12 @@ class PosController extends GetxController {
   }
 
   void openNumpad(String target, double currentVal) {
+    // Discount needs its own permission (a salesman may sell but not discount).
+    if (target.contains('discount') &&
+        Get.isRegistered<AuthController>() &&
+        !AuthController.to.guard(Perm.posDiscount, action: 'give discounts')) {
+      return;
+    }
     numpadTarget.value = target;
     // ← CHANGED: qty targets keep decimals, money targets stay whole
     numpadValue.value = currentVal > 0

@@ -93,6 +93,7 @@ dependencies:
   sqflite_common_ffi: ^2.4.0+3
 
   package_info_plus: ^9.0.1
+  barcode: ^2.2.9
 
 
 dev_dependencies:

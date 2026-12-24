@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
+import 'package:posora/src/controllers/auth/auth_controller.dart';
 import 'package:posora/src/controllers/dashboard_controller.dart';
 import 'package:posora/src/controllers/settings_controller.dart';
 import 'package:posora/src/theme/ai_app_theme.dart';
+import 'package:posora/src/views/auth/change_password_dialog.dart';
 
 class AppSidebar extends StatelessWidget {
   AppSidebar({super.key});
@@ -35,20 +37,29 @@ class AppSidebar extends StatelessWidget {
                 child: Center(child: Image.asset("assets/logo.png")),
               ),
               const SizedBox(width: 10),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Obx(() {
-                    return Text(
-                        settingsController.businessName.value ?? 'Posora POS',
-                        style: TextStyle(
-                            color: C.text,
-                            fontSize: 15,
-                            fontWeight: FontWeight.w700));
-                  }),
-                  Text('v1.0',
-                      style: TextStyle(color: C.textSub, fontSize: 11)),
-                ],
+              // Expanded + ellipsis: a long store name must never overflow.
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Obx(() {
+                      final name = settingsController.businessName.value;
+                      return Tooltip(
+                        message: name,
+                        child: Text(
+                            name.trim().isEmpty ? 'Posora POS' : name,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                                color: C.text,
+                                fontSize: 15,
+                                fontWeight: FontWeight.w700)),
+                      );
+                    }),
+                    Text('v1.0',
+                        style: TextStyle(color: C.textSub, fontSize: 11)),
+                  ],
+                ),
               ),
             ]),
           ),
@@ -56,33 +67,120 @@ class AppSidebar extends StatelessWidget {
           const SizedBox(height: 8),
 
           // ── Nav items ───────────────────────────────────────────────────
+          // Scrolls when the window is short; items the user may not open
+          // (see AuthController.canOpenNav) are simply not shown.
           Expanded(
             child: Obx(() {
               final idx = ctrl.selectedNavIndex.value;
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  _item(ctrl, idx, 0, Icons.dashboard_rounded, 'Dashboard'),
-                  _item(ctrl, idx, 1, Icons.point_of_sale_rounded, 'POS'),
-                  _item(ctrl, idx, 2, Icons.inventory_2_rounded, 'Products'),
-                  _item(ctrl, idx, 3, Icons.people_rounded, 'Customers'),
-                  _item(ctrl, idx, 4, Icons.book_rounded, 'Kata'),
-                  _item(ctrl, idx, 5, Icons.receipt_long_rounded, 'Sales'),
-                  _item(ctrl, idx, 6, Icons.bar_chart_rounded, 'Reports'),
-                  _item(ctrl, idx, 7, Icons.money_off_rounded, 'Expenses'),
-                  _item(ctrl, idx, 8, Icons.local_shipping_rounded,
-                      'Suppliers'), // ← NEW
-                  const Spacer(),
-                  Divider(color: C.cardBorder, height: 1),
-                  const SizedBox(height: 4),
-                  _item(ctrl, idx, 9, Icons.settings_rounded,
-                      'Settings'), // ← 8→9
-                  const SizedBox(height: 8),
-                ],
-              );
+              final auth = Get.find<AuthController>();
+              auth.currentUser.value; // rebuild on login / permission change
+              Widget nav(int i, IconData icon, String label) =>
+                  auth.canOpenNav(i)
+                      ? _item(ctrl, idx, i, icon, label)
+                      : const SizedBox.shrink();
+              return LayoutBuilder(builder: (context, box) {
+                return SingleChildScrollView(
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(minHeight: box.maxHeight),
+                    child: IntrinsicHeight(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          nav(0, Icons.dashboard_rounded, 'Dashboard'),
+                          nav(1, Icons.point_of_sale_rounded, 'POS'),
+                          nav(2, Icons.inventory_2_rounded, 'Products'),
+                          nav(3, Icons.people_rounded, 'Customers'),
+                          nav(4, Icons.book_rounded, 'Kata'),
+                          nav(5, Icons.receipt_long_rounded, 'Sales'),
+                          nav(6, Icons.bar_chart_rounded, 'Reports'),
+                          nav(7, Icons.money_off_rounded, 'Expenses'),
+                          nav(8, Icons.local_shipping_rounded, 'Suppliers'),
+                          const Spacer(),
+                          Divider(color: C.cardBorder, height: 1),
+                          const SizedBox(height: 4),
+                          nav(10, Icons.admin_panel_settings_rounded, 'Users'),
+                          nav(9, Icons.settings_rounded, 'Settings'),
+                          const SizedBox(height: 6),
+                          Divider(color: C.cardBorder, height: 1),
+                          _userChip(auth),
+                        ],
+                      ),
+                    ),
+                  ),
+                );
+              });
             }),
           ),
         ],
+      ),
+    );
+  }
+
+  // ── Logged-in user (bottom of the sidebar) ────────────────────────────────
+  Widget _userChip(AuthController auth) {
+    final u = auth.currentUser.value;
+    if (u == null) return const SizedBox(height: 8);
+    return PopupMenuButton<String>(
+      tooltip: 'Account',
+      color: C.card,
+      offset: const Offset(0, -110),
+      onSelected: (v) {
+        if (v == 'password') {
+          Get.dialog(const ChangePasswordDialog());
+        } else if (v == 'logout') {
+          auth.logout();
+        }
+      },
+      itemBuilder: (_) => [
+        PopupMenuItem(
+          value: 'password',
+          child: Row(children: [
+            Icon(Icons.key_rounded, size: 16, color: C.textSub),
+            const SizedBox(width: 10),
+            Text('Change my password',
+                style: TextStyle(color: C.text, fontSize: 13)),
+          ]),
+        ),
+        PopupMenuItem(
+          value: 'logout',
+          child: Row(children: [
+            const Icon(Icons.logout_rounded, size: 16, color: AppColors.red),
+            const SizedBox(width: 10),
+            const Text('Log out',
+                style: TextStyle(color: AppColors.red, fontSize: 13)),
+          ]),
+        ),
+      ],
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+        child: Row(children: [
+          CircleAvatar(
+            radius: 16,
+            backgroundColor: u.role.color.withOpacity(0.15),
+            child: Text(u.initials,
+                style: TextStyle(
+                    color: u.role.color,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w800)),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(u.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                          color: C.text,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700)),
+                  Text(u.role.label,
+                      style: TextStyle(color: u.role.color, fontSize: 10.5)),
+                ]),
+          ),
+          Icon(Icons.unfold_more_rounded, size: 16, color: C.textMuted),
+        ]),
       ),
     );
   }

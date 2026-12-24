@@ -7,6 +7,7 @@
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'package:posora/src/theme/ai_app_theme.dart';
 import 'license_key_algo.dart';
@@ -63,8 +64,8 @@ class _KeyScreenState extends State<KeyScreen> {
         return;
       case KeyOutcome.invalid:
         setState(() => _error =
-            'That key isn\'t valid. Check it and try again, or contact '
-                'Mellitron Tech.');
+            'That key isn\'t valid for this store. Check it, and make sure '
+            'it was made for the Store ID shown above.');
         return;
     }
   }
@@ -72,6 +73,7 @@ class _KeyScreenState extends State<KeyScreen> {
   @override
   Widget build(BuildContext context) {
     final s = LicenseService.instance.cached;
+    final storeId = s?.installId ?? '';
     return Scaffold(
       backgroundColor: C.bg,
       body: Center(
@@ -100,11 +102,58 @@ class _KeyScreenState extends State<KeyScreen> {
                       fontWeight: FontWeight.w800)),
               const SizedBox(height: 6),
               Text(
-                  'Choose a plan, get its key from Mellitron Tech, and enter '
-                  'it below to keep using Posora. Your data is safe.',
+                  'Choose a plan and send your Store ID to Mellitron Tech. '
+                  'You will get a key made only for your store — enter it '
+                  'below. Your data is safe.',
                   textAlign: TextAlign.center,
                   style: TextStyle(color: C.textSub, fontSize: 13)),
-              const SizedBox(height: 24),
+              const SizedBox(height: 20),
+
+              // ── Store ID — send this to Mellitron Tech to get a key ──
+              if (storeId.isNotEmpty)
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: 14, vertical: 12),
+                  margin: const EdgeInsets.only(bottom: 20),
+                  decoration: BoxDecoration(
+                      color: C.card,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: C.cardBorder)),
+                  child: Row(children: [
+                    Icon(Icons.storefront_rounded,
+                        size: 18, color: C.textMuted),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text('Your Store ID',
+                                style: TextStyle(
+                                    color: C.textMuted, fontSize: 11)),
+                            const SizedBox(height: 2),
+                            SelectableText(storeId,
+                                style: TextStyle(
+                                    color: C.text,
+                                    fontSize: 18,
+                                    fontWeight: FontWeight.w800,
+                                    letterSpacing: 1.5,
+                                    fontFamily: 'monospace')),
+                          ]),
+                    ),
+                    TextButton.icon(
+                      onPressed: () {
+                        Clipboard.setData(ClipboardData(text: storeId));
+                        ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                                content: Text('Store ID copied'),
+                                duration: Duration(seconds: 2)));
+                      },
+                      icon: const Icon(Icons.copy_rounded, size: 15),
+                      label: const Text('Copy'),
+                    ),
+                  ]),
+                ),
 
               // ── Plans ──────────────────────────────────────────────
               Row(children: [
@@ -122,7 +171,10 @@ class _KeyScreenState extends State<KeyScreen> {
                 textCapitalization: TextCapitalization.characters,
                 onChanged: (v) => setState(() {
                   _error = null;
-                  _detected = LicenseKeyAlgo.parse(v)?.plan;
+                  _detected = LicenseKeyAlgo.parse(v,
+                          storeId:
+                              LicenseService.instance.cached?.installId ?? '')
+                      ?.plan;
                 }),
                 onSubmitted: (_) => _checking ? null : _activate(),
                 style: TextStyle(

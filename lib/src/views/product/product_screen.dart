@@ -1,10 +1,14 @@
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
+import 'package:posora/src/controllers/auth/auth_controller.dart';
 import 'package:posora/src/controllers/product_controller.dart';
 import 'package:posora/src/models/app_models.dart';
+import 'package:posora/src/models/user_model.dart';
 
 import 'package:posora/src/theme/ai_app_theme.dart';
 import 'package:posora/src/views/product/category_from_sheet.dart';
+import 'package:posora/src/views/product/print_labels_dialog.dart';
+import 'package:posora/src/views/stock/bulk_receive_screen.dart';
 import 'package:posora/src/views/product/product_from_sheet.dart';
 import 'package:posora/src/views/supplier/supplier_order_tab.dart';
 
@@ -98,9 +102,39 @@ class ProductsScreen extends StatelessWidget {
               ),
             ),
           ),
-          const SizedBox(width: 10),
-          _addBtn('+ Add Product', () => _openProductSheet(ctx)),
+          if (AuthController.to.can(Perm.stockReceive)) ...[
+            const SizedBox(width: 10),
+            _outlineBtn('Receive Stock', Icons.inventory_2_rounded,
+                () => Get.to(() => const BulkReceiveScreen())),
+          ],
+          if (AuthController.to.can(Perm.productsEdit)) ...[
+            const SizedBox(width: 10),
+            _outlineBtn('Generate barcodes', Icons.qr_code_2_rounded,
+                () => ctrl.generateMissingBarcodes()),
+            const SizedBox(width: 10),
+            _addBtn('+ Add Product', () => _openProductSheet(ctx)),
+          ],
         ],
+      );
+
+  Widget _outlineBtn(String label, IconData icon, VoidCallback onTap) =>
+      GestureDetector(
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          decoration: BoxDecoration(
+            color: C.card,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: C.cardBorder),
+          ),
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            Icon(icon, size: 14, color: C.textSub),
+            const SizedBox(width: 6),
+            Text(label,
+                style: TextStyle(
+                    color: C.text, fontSize: 12, fontWeight: FontWeight.w600)),
+          ]),
+        ),
       );
 
   Widget _categoryAction(BuildContext ctx) =>
@@ -218,11 +252,13 @@ class _ProductsList extends StatelessWidget {
             _hCell('Product', flex: 4),
             _hCell('Category', flex: 2),
             _hCell('Price', flex: 2),
-            _hCell('Cost', flex: 2),
-            _hCell('Margin', flex: 2),
+            if (AuthController.to.can(Perm.productsCost)) ...[
+              _hCell('Cost', flex: 2),
+              _hCell('Margin', flex: 2),
+            ],
             _hCell('Stock', flex: 2),
             _hCell('Status', flex: 2),
-            const SizedBox(width: 90),
+            const SizedBox(width: 120),
           ]),
         ),
         Divider(color: C.cardBorder, height: 1),
@@ -361,6 +397,7 @@ class _ProductRow extends StatelessWidget {
                 style: TextStyle(
                     color: C.text, fontSize: 13, fontWeight: FontWeight.w600))),
 
+        if (AuthController.to.can(Perm.productsCost)) ...[
         // Cost
         Expanded(
             flex: 2,
@@ -386,6 +423,7 @@ class _ProductRow extends StatelessWidget {
                             fontSize: 11,
                             fontWeight: FontWeight.w600)))
                 : Text('—', style: TextStyle(color: C.textSub, fontSize: 12))),
+        ],
 
         // Stock
         Expanded(
@@ -406,7 +444,12 @@ class _ProductRow extends StatelessWidget {
         Expanded(
             flex: 2,
             child: GestureDetector(
-              onTap: () => ctrl.toggleProduct(product.id),
+              onTap: () {
+                if (AuthController.to
+                    .guard(Perm.productsEdit, action: 'change products')) {
+                  ctrl.toggleProduct(product.id);
+                }
+              },
               child: AnimatedContainer(
                 duration: const Duration(milliseconds: 150),
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
@@ -437,8 +480,9 @@ class _ProductRow extends StatelessWidget {
 
         // Action buttons
         SizedBox(
-          width: 120,
+          width: 150,
           child: Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+            if (AuthController.to.can(Perm.productsEdit)) ...[
             _btn(Icons.remove_rounded, AppColors.orange,
                 () => ctrl.adjustStock(product.id, -1)),
             const SizedBox(width: 4),
@@ -454,8 +498,26 @@ class _ProductRow extends StatelessWidget {
               );
             }),
             const SizedBox(width: 4),
-            _btn(Icons.compare_arrows_rounded, AppColors.orange,
-                () => showSupplierCompare(context, product.id, product.name)),
+            ],
+            _btn(Icons.qr_code_2_rounded, AppColors.purple, () async {
+              // No barcode yet → make one and save it, then print.
+              final p = await ctrl.ensureBarcode(product);
+              showPrintLabelsDialog(
+                name: p.name,
+                price: p.price,
+                unit: p.unit,
+                barcode: p.barcode,
+                article: p.article,
+                color: p.color,
+                size: p.size,
+                initialCopies: p.stock.floor() < 1 ? 1 : p.stock.floor(),
+              );
+            }),
+            if (AuthController.to.can(Perm.productsCost)) ...[
+              const SizedBox(width: 4),
+              _btn(Icons.compare_arrows_rounded, AppColors.orange,
+                  () => showSupplierCompare(context, product.id, product.name)),
+            ],
           ]),
         ),
       ]),

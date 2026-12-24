@@ -50,6 +50,7 @@ class LicenseService {
       CREATE TABLE IF NOT EXISTS $_table (
         id INTEGER PRIMARY KEY CHECK (id = 1),
         installed_at TEXT NOT NULL,
+        install_id TEXT,
         plan TEXT,
         activated_at TEXT,
         expires_at TEXT,
@@ -57,6 +58,10 @@ class LicenseService {
         is_trial INTEGER NOT NULL DEFAULT 1
       )
     ''');
+    // Table created by an earlier build → add the new column.
+    try {
+      await db.execute('ALTER TABLE $_table ADD COLUMN install_id TEXT');
+    } catch (_) {/* already there */}
     await db.execute('''
       CREATE TABLE IF NOT EXISTS $_usedTable (
         sig TEXT PRIMARY KEY,
@@ -91,6 +96,7 @@ class LicenseService {
         {
           'id': 1,
           'installed_at': legacy['activated_at'] ?? nowIso,
+          'install_id': LicenseKeyAlgo.newStoreId(),
           'plan': null,
           'activated_at': legacy['activated_at'],
           'expires_at': legacy['expires_at'],
@@ -109,6 +115,7 @@ class LicenseService {
       {
         'id': 1,
         'installed_at': nowIso,
+        'install_id': LicenseKeyAlgo.newStoreId(),
         'plan': null,
         'activated_at': nowIso,
         'expires_at': expires.toIso8601String(),
@@ -135,6 +142,14 @@ class LicenseService {
     }
 
     final r = rows.first;
+
+    // Every install gets its own random Store ID (older rows get one now).
+    var installId = (r['install_id'] as String?) ?? '';
+    if (installId.isEmpty) {
+      installId = LicenseKeyAlgo.newStoreId();
+      await db.update(_table, {'install_id': installId}, where: 'id = 1');
+    }
+
     final expiresAt = _parse(r['expires_at'] as String?);
     final lastSeen = _parse(r['last_seen_time'] as String?);
     final isTrial = (r['is_trial'] as int? ?? 1) == 1;
@@ -146,6 +161,7 @@ class LicenseService {
       // Do NOT move last_seen_time backwards.
       return _cached = LicenseState(
         stage: LicenseStage.clockTampered,
+        installId: installId,
         plan: plan,
         expiresAt: expiresAt,
         lastSeenAt: lastSeen,
@@ -162,6 +178,7 @@ class LicenseService {
 
     return _cached = LicenseState(
       stage: stage,
+      installId: installId,
       plan: plan,
       expiresAt: expiresAt,
       lastSeenAt: now,
@@ -188,7 +205,7 @@ class LicenseService {
       return const KeyResult(KeyOutcome.clockProblem);
     }
 
-    final parsed = LicenseKeyAlgo.parse(key);
+    final parsed = LicenseKeyAlgo.parse(key, storeId: state.installId);
     if (parsed == null) return const KeyResult(KeyOutcome.invalid);
 
     final db = await DatabaseHelper.instance.database;

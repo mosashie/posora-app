@@ -20,6 +20,10 @@ enum LicenseStage {
 class LicenseState {
   final LicenseStage stage;
 
+  /// Random per-install Store ID shown on the key screen; keys are made for
+  /// exactly this ID.
+  final String installId;
+
   /// The plan of the most recently activated key. null while still on trial.
   final LicensePlan? plan;
   final DateTime? expiresAt;
@@ -30,6 +34,7 @@ class LicenseState {
 
   const LicenseState({
     required this.stage,
+    this.installId = '',
     this.plan,
     this.expiresAt,
     this.lastSeenAt,

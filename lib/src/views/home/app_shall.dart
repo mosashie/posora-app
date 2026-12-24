@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
+import 'package:posora/src/controllers/auth/auth_controller.dart';
 import 'package:posora/src/controllers/customer_controller.dart';
 import 'package:posora/src/controllers/dashboard_controller.dart';
 import 'package:posora/src/controllers/expense_controller.dart';
@@ -12,6 +13,7 @@ import 'package:posora/src/controllers/reports_controller.dart';
 import 'package:posora/src/controllers/sales_controller.dart';
 import 'package:posora/src/controllers/settings_controller.dart';
 import 'package:posora/src/controllers/supplier_controller.dart';
+import 'package:posora/src/theme/ai_app_theme.dart';
 import 'package:posora/src/views/customer/customer_screen.dart';
 import 'package:posora/src/views/expenses/expense_screen.dart';
 
@@ -26,6 +28,7 @@ import 'package:posora/src/views/sales/sales_screen.dart';
 import 'package:posora/src/views/settings/pin_lock_screen.dart';
 import 'package:posora/src/views/settings/settings_screen.dart';
 import 'package:posora/src/views/supplier/supplier_screen.dart';
+import 'package:posora/src/views/users/user_management_screen.dart';
 
 import 'package:posora/src/views/widget/app_side_bar.dart';
 
@@ -46,8 +49,19 @@ class AppShell extends StatelessWidget {
     Get.put(SupplierController(), permanent: true); // ← NEW
 
     final ctrl = Get.find<DashboardController>();
+    final auth = Get.find<AuthController>();
+
+    // If the screen we are on is not allowed for this user (fresh login, or
+    // the Super Admin just changed their permissions), jump to the first
+    // screen they may open.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (auth.loggedIn && !auth.canOpenNav(ctrl.selectedNavIndex.value)) {
+        ctrl.setNavIndex(auth.firstAllowedNav());
+      }
+    });
 
     return Obx(() {
+      auth.currentUser.value; // rebuild when the user / permissions change
       final settingsCtrl = Get.find<SettingsController>();
       settingsCtrl.themeMode.value;
 
@@ -78,6 +92,11 @@ class AppShell extends StatelessWidget {
   }
 
   Widget _screenFor(int index) {
+    // Safety net: even if something sets a nav index directly, a screen the
+    // user has no permission for is never built.
+    if (!Get.find<AuthController>().canOpenNav(index)) {
+      return const _NoAccess();
+    }
     switch (index) {
       case 0:
         return DashboardScreen();
@@ -99,6 +118,8 @@ class AppShell extends StatelessWidget {
         return SupplierScreen(); // ← NEW
       case 9:
         return SettingsScreen(); // ← shifted from 8
+      case 10:
+        return const UserManagementScreen();
       default:
         return DashboardScreen();
     }
@@ -156,5 +177,24 @@ class AppShell extends StatelessWidget {
       default:
         return 0;
     }
+  }
+}
+
+class _NoAccess extends StatelessWidget {
+  const _NoAccess();
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: Column(mainAxisSize: MainAxisSize.min, children: [
+        Icon(Icons.lock_rounded, size: 42, color: C.textMuted),
+        const SizedBox(height: 12),
+        Text('You do not have permission to open this page.',
+            style: TextStyle(color: C.textSub, fontSize: 14)),
+        const SizedBox(height: 4),
+        Text('Ask the Super Admin to allow it for you.',
+            style: TextStyle(color: C.textMuted, fontSize: 12)),
+      ]),
+    );
   }
 }

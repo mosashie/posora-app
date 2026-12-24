@@ -186,6 +186,13 @@ class ProductModel {
   final DateTime? expiryDate;
   final DateTime createdAt;
   final DateTime updatedAt;
+  // Shoe / clothes stores: one product per size (own stock + barcode)
+  final String article;
+  final String color;
+  final String size;
+  final String brand;
+  final String gender;
+  final String sku;
 
   const ProductModel({
     required this.id,
@@ -202,7 +209,16 @@ class ProductModel {
     this.expiryDate,
     required this.createdAt,
     required this.updatedAt,
+    this.article = '',
+    this.color = '',
+    this.size = '',
+    this.brand = '',
+    this.gender = '',
+    this.sku = '',
   });
+
+  bool get hasVariantInfo =>
+      article.isNotEmpty || color.isNotEmpty || size.isNotEmpty;
 
   double get margin => costPrice > 0 ? ((price - costPrice) / price * 100) : 0;
 
@@ -265,6 +281,12 @@ class ProductModel {
     String? unit,
     DateTime? expiryDate,
     bool clearExpiry = false,
+    String? article,
+    String? color,
+    String? size,
+    String? brand,
+    String? gender,
+    String? sku,
   }) =>
       ProductModel(
         id: id,
@@ -281,6 +303,12 @@ class ProductModel {
         barcode: barcode ?? this.barcode,
         unit: unit ?? this.unit,
         expiryDate: clearExpiry ? null : (expiryDate ?? this.expiryDate),
+        article: article ?? this.article,
+        color: color ?? this.color,
+        size: size ?? this.size,
+        brand: brand ?? this.brand,
+        gender: gender ?? this.gender,
+        sku: sku ?? this.sku,
       );
 
   Map<String, dynamic> toMap() => {
@@ -298,6 +326,12 @@ class ProductModel {
         'expiry_date': expiryDate?.toIso8601String(),
         'created_at': createdAt.toIso8601String(),
         'updated_at': updatedAt.toIso8601String(),
+        'article': article,
+        'color': color,
+        'size': size,
+        'brand': brand,
+        'gender': gender,
+        'sku': sku,
       };
 
   factory ProductModel.fromMap(Map<String, dynamic> m) => ProductModel(
@@ -317,6 +351,12 @@ class ProductModel {
             : null,
         createdAt: DateTime.parse(m['created_at'] as String),
         updatedAt: DateTime.parse(m['updated_at'] as String),
+        article: m['article'] as String? ?? '',
+        color: m['color'] as String? ?? '',
+        size: m['size'] as String? ?? '',
+        brand: m['brand'] as String? ?? '',
+        gender: m['gender'] as String? ?? '',
+        sku: m['sku'] as String? ?? '',
       );
 }
 
@@ -466,6 +506,10 @@ class SaleModel {
   final String note;
   final DateTime createdAt;
 
+  /// Who made the sale (snapshot of the name, so it survives user changes).
+  final String userId;
+  final String userName;
+
   const SaleModel({
     required this.id,
     required this.invoiceNo,
@@ -481,6 +525,8 @@ class SaleModel {
     required this.paymentMethod,
     this.note = '',
     required this.createdAt,
+    this.userId = '',
+    this.userName = '',
   });
 
   Map<String, dynamic> toMap() => {
@@ -498,6 +544,8 @@ class SaleModel {
         'payment_method': paymentMethod,
         'note': note,
         'created_at': createdAt.toIso8601String(),
+        'user_id': userId,
+        'user_name': userName,
       };
 
   factory SaleModel.fromMap(Map<String, dynamic> m) => SaleModel(
@@ -515,6 +563,8 @@ class SaleModel {
         paymentMethod: m['payment_method'] as String,
         note: m['note'] as String? ?? '',
         createdAt: DateTime.parse(m['created_at'] as String),
+        userId: m['user_id'] as String? ?? '',
+        userName: m['user_name'] as String? ?? '',
       );
 }
 
@@ -733,6 +783,12 @@ class AppSettings {
   final String pinHash;
   final bool compactMode;
 
+  /// Store type key (see StoreProfile). Empty until the setup wizard is done.
+  final String storeType;
+
+  /// false until the first-run setup wizard has been completed.
+  final bool setupDone;
+
   const AppSettings({
     this.businessName = 'DukanPOS',
     this.ownerName = '',
@@ -754,6 +810,8 @@ class AppSettings {
     this.themeMode = 'dark',
     this.pinHash = '',
     this.compactMode = false,
+    this.storeType = '',
+    this.setupDone = false,
   });
 
   AppSettings copyWith({
@@ -776,6 +834,8 @@ class AppSettings {
     String? themeMode,
     String? pinHash,
     bool? compactMode,
+    String? storeType,
+    bool? setupDone,
   }) =>
       AppSettings(
         businessName: businessName ?? this.businessName,
@@ -798,6 +858,8 @@ class AppSettings {
         themeMode: themeMode ?? this.themeMode,
         pinHash: pinHash ?? this.pinHash,
         compactMode: compactMode ?? this.compactMode,
+        storeType: storeType ?? this.storeType,
+        setupDone: setupDone ?? this.setupDone,
       );
 
   Map<String, dynamic> toMap() => {
@@ -822,6 +884,8 @@ class AppSettings {
         'theme_mode': themeMode,
         'pin_hash': pinHash,
         'compact_mode': compactMode ? 1 : 0,
+        'store_type': storeType,
+        'setup_done': setupDone ? 1 : 0,
       };
 
   factory AppSettings.fromMap(Map<String, dynamic> m) => AppSettings(
@@ -845,6 +909,8 @@ class AppSettings {
         themeMode: m['theme_mode'] as String? ?? 'dark',
         pinHash: m['pin_hash'] as String? ?? '',
         compactMode: (m['compact_mode'] as int? ?? 0) == 1,
+        storeType: m['store_type'] as String? ?? '',
+        setupDone: (m['setup_done'] as int? ?? 0) == 1,
       );
 }
 

@@ -16,7 +16,8 @@ class DatabaseHelper {
 
   // v6 adds purchase_orders + purchase_order_items
   // v7 adds sale_items.cost_price (real profit + returns)
-  static const int _version = 7;
+  // v8 settings: store_type + setup_done (columns are self-healed in _onOpen)
+  static const int _version = 8;
   static const String _dbName = 'dukanpos.db';
 
   Future<Database> get database async {
@@ -43,6 +44,9 @@ class DatabaseHelper {
   // ── onOpen — runs every time DB opens, ensures supplier tables exist ───────
   Future<void> _onOpen(Database db) async {
     await db.execute('PRAGMA foreign_keys = OFF');
+    await _healSettingsTable(db);
+    await _healProductsTable(db);
+    await _ensureAuthTables(db);
 
     // Safety net: create supplier tables if migration was missed
     await db.execute('''
@@ -153,6 +157,130 @@ class DatabaseHelper {
   ''');
   }
 
+  /// Makes sure the `settings` table has EVERY column the app writes, and
+  /// that its single row exists. Databases created by older builds were
+  /// missing columns added later (pin_hash, compact_mode, theme_mode, …), so
+  /// saving the store name / phone failed or silently did nothing.
+  Future<void> _healSettingsTable(Database db) async {
+    const wanted = <String, String>{
+      'owner_name': "TEXT NOT NULL DEFAULT ''",
+      'phone': "TEXT NOT NULL DEFAULT ''",
+      'address': "TEXT NOT NULL DEFAULT ''",
+      'tax_number': "TEXT NOT NULL DEFAULT ''",
+      'email': "TEXT NOT NULL DEFAULT ''",
+      'currency': "TEXT NOT NULL DEFAULT 'PKR'",
+      'tax_enabled': 'INTEGER NOT NULL DEFAULT 0',
+      'tax_rate': 'REAL NOT NULL DEFAULT 17.0',
+      'kata_enabled': 'INTEGER NOT NULL DEFAULT 1',
+      'receipt_enabled': 'INTEGER NOT NULL DEFAULT 1',
+      'low_stock_alert': 'INTEGER NOT NULL DEFAULT 1',
+      'low_stock_qty': 'INTEGER NOT NULL DEFAULT 5',
+      'notify_low_stock': 'INTEGER NOT NULL DEFAULT 1',
+      'notify_kata_due': 'INTEGER NOT NULL DEFAULT 1',
+      'kata_due_days': 'INTEGER NOT NULL DEFAULT 30',
+      'notify_daily': 'INTEGER NOT NULL DEFAULT 1',
+      'theme_mode': "TEXT NOT NULL DEFAULT 'dark'",
+      'pin_hash': "TEXT NOT NULL DEFAULT ''",
+      'compact_mode': 'INTEGER NOT NULL DEFAULT 0',
+      'store_type': "TEXT NOT NULL DEFAULT ''",
+      'setup_done': 'INTEGER NOT NULL DEFAULT 0',
+    };
+    try {
+      final info = await db.rawQuery('PRAGMA table_info(settings)');
+      final have = info.map((r) => r['name'] as String).toSet();
+      for (final e in wanted.entries) {
+        if (!have.contains(e.key)) {
+          try {
+            await db.execute(
+                'ALTER TABLE settings ADD COLUMN ${e.key} ${e.value}');
+          } catch (_) {}
+        }
+      }
+      await db.execute(
+          "INSERT OR IGNORE INTO settings (id, business_name, currency, kata_enabled) "
+          "VALUES (1, 'DukanPOS', 'PKR', 1)");
+    } catch (_) {}
+  }
+
+  /// Shoe / clothes products carry article no., colour and size.
+  /// Added on open so old databases get the columns without a version bump.
+  Future<void> _healProductsTable(Database db) async {
+    for (final col in const ['article', 'color', 'size', 'brand', 'gender', 'sku']) {
+      try {
+        await db.execute(
+            "ALTER TABLE products ADD COLUMN $col TEXT NOT NULL DEFAULT ''");
+      } catch (_) {/* already there */}
+    }
+    try {
+      await db.execute(
+          'CREATE INDEX IF NOT EXISTS idx_products_variant ON products(article, color, size)');
+    } catch (_) {}
+    await _ensureReceivingTables(db);
+  }
+
+  /// Users + who-sold columns. Created on open so old databases get them too.
+  Future<void> _ensureAuthTables(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS users (
+        id TEXT PRIMARY KEY, name TEXT NOT NULL, username TEXT NOT NULL,
+        role TEXT NOT NULL DEFAULT 'salesman',
+        password_salt TEXT NOT NULL DEFAULT '', password_hash TEXT NOT NULL DEFAULT '',
+        permissions TEXT NOT NULL DEFAULT '',
+        is_active INTEGER NOT NULL DEFAULT 1,
+        recovery_salt TEXT NOT NULL DEFAULT '', recovery_hash TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL, updated_at TEXT NOT NULL, last_login TEXT
+      )
+    ''');
+    await db.execute(
+        'CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username ON users(username)');
+    for (final col in const ['user_id', 'user_name']) {
+      try {
+        await db.execute(
+            "ALTER TABLE sales ADD COLUMN $col TEXT NOT NULL DEFAULT ''");
+      } catch (_) {/* already there */}
+    }
+  }
+
+  /// Bulk stock receiving: receipt header, receipt lines (per carton) and a
+  /// stock-movement history. Created on open, so old databases get them too.
+  Future<void> _ensureReceivingTables(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS stock_receipts (
+        id TEXT PRIMARY KEY, receipt_no TEXT NOT NULL,
+        supplier_id TEXT, supplier_name TEXT NOT NULL DEFAULT '',
+        invoice_no TEXT NOT NULL DEFAULT '', receive_date TEXT NOT NULL,
+        cartons INTEGER NOT NULL DEFAULT 0, warehouse TEXT NOT NULL DEFAULT '',
+        notes TEXT NOT NULL DEFAULT '', total_pairs INTEGER NOT NULL DEFAULT 0,
+        total_variants INTEGER NOT NULL DEFAULT 0,
+        total_amount REAL NOT NULL DEFAULT 0, created_at TEXT NOT NULL
+      )
+    ''');
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS stock_receipt_items (
+        id TEXT PRIMARY KEY, receipt_id TEXT NOT NULL,
+        carton_no INTEGER NOT NULL DEFAULT 1, product_id TEXT NOT NULL,
+        article TEXT NOT NULL DEFAULT '', brand TEXT NOT NULL DEFAULT '',
+        name TEXT NOT NULL DEFAULT '', color TEXT NOT NULL DEFAULT '',
+        size TEXT NOT NULL DEFAULT '', qty INTEGER NOT NULL DEFAULT 0,
+        cost_price REAL NOT NULL DEFAULT 0, sale_price REAL NOT NULL DEFAULT 0,
+        barcode TEXT NOT NULL DEFAULT '', sku TEXT NOT NULL DEFAULT ''
+      )
+    ''');
+    await db.execute(
+        'CREATE INDEX IF NOT EXISTS idx_rcv_items_receipt ON stock_receipt_items(receipt_id)');
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS stock_movements (
+        id TEXT PRIMARY KEY, product_id TEXT NOT NULL,
+        type TEXT NOT NULL, qty_change REAL NOT NULL,
+        qty_before REAL NOT NULL, qty_after REAL NOT NULL,
+        ref_type TEXT NOT NULL DEFAULT '', ref_id TEXT NOT NULL DEFAULT '',
+        note TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL
+      )
+    ''');
+    await db.execute(
+        'CREATE INDEX IF NOT EXISTS idx_stock_mov_product ON stock_movements(product_id)');
+  }
+
   Future<void> _onCreate(Database db, int version) async {
     final batch = db.batch();
     _createTables(batch);
@@ -237,7 +365,8 @@ class DatabaseHelper {
         notify_low_stock INTEGER NOT NULL DEFAULT 1, notify_kata_due INTEGER NOT NULL DEFAULT 1,
         kata_due_days INTEGER NOT NULL DEFAULT 30, notify_daily INTEGER NOT NULL DEFAULT 1,
         theme_mode TEXT NOT NULL DEFAULT 'dark', pin_hash TEXT NOT NULL DEFAULT '',
-        compact_mode INTEGER NOT NULL DEFAULT 0
+        compact_mode INTEGER NOT NULL DEFAULT 0,
+        store_type TEXT NOT NULL DEFAULT '', setup_done INTEGER NOT NULL DEFAULT 0
       )
     ''');
     b.execute('''
@@ -255,6 +384,8 @@ class DatabaseHelper {
         emoji TEXT NOT NULL DEFAULT '📦', is_active INTEGER NOT NULL DEFAULT 1,
         barcode TEXT NOT NULL DEFAULT '', unit TEXT NOT NULL DEFAULT 'pcs',
         expiry_date TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+        article TEXT NOT NULL DEFAULT '', color TEXT NOT NULL DEFAULT '',
+        size TEXT NOT NULL DEFAULT '',
         FOREIGN KEY (category_id) REFERENCES categories(id)
       )
     ''');

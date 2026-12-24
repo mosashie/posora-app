@@ -5,16 +5,17 @@ import 'package:posora/src/views/auth/create_account_screen.dart';
 import 'package:posora/src/views/auth/login_screen.dart';
 import 'package:posora/src/views/desktop_splash_screen.dart'
     show DesktopSplashScreen;
-import 'package:posora/src/views/home/app_shall.dart';
 
 import 'package:posora/src/views/onboarding/onboarding_page.dart';
+import 'package:posora/src/views/setup/setup_gate.dart';
 
 class AppRouter {
   static List<GetPage> get getPages => [
         GetPage(
           name: AppRoutes.splash,
           page: () => const DesktopSplashScreen(
-            nextScreen: AppShell(),
+            // licence OK → first-run setup (once) → the app
+            nextScreen: SetupGate(),
           ),
         ),
         GetPage(
@@ -25,6 +26,6 @@ class AppRouter {
             name: AppRoutes.setupStoreName,
             page: () => SetupStoreScreen(),
             transition: Transition.circularReveal),
-        GetPage(name: AppRoutes.home, page: () => AppShell()),
+        GetPage(name: AppRoutes.home, page: () => const SetupGate()),
       ];
 }

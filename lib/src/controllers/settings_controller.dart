@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:posora/db/database_services.dart';
 import 'package:posora/src/models/app_models.dart';
+import 'package:posora/src/store/store_profile.dart';
 import 'package:posora/utils/utils.dart';
 
 enum AppThemeMode { dark, light }
@@ -22,6 +23,17 @@ class SettingsController extends GetxController {
   final businessAddress = ''.obs;
   final taxNumber = ''.obs;
   final businessEmail = ''.obs;
+
+  // ── Store type + first-run setup ──────────────────────────────────────────
+  /// Saved key of the chosen StoreType ('' until setup is finished).
+  final storeType = ''.obs;
+  final setupDone = false.obs;
+
+  /// true once loadSettings() has read the database at least once — the
+  /// SetupGate waits for this so it never flashes the wizard by mistake.
+  final settingsLoaded = false.obs;
+
+  StoreProfile get profile => StoreProfile.of(storeType.value);
 
   // ── Theme ─────────────────────────────────────────────────────────────────
   final themeMode = AppThemeMode.dark.obs;
@@ -121,6 +133,9 @@ class SettingsController extends GetxController {
     _pinHash.value = s.pinHash;
     pinEnabled.value = s.pinHash.isNotEmpty;
     compactMode.value = s.compactMode;
+    storeType.value = s.storeType;
+    setupDone.value = s.setupDone;
+    settingsLoaded.value = true;
 
     // Sync text controllers
     businessNameCtrl.text = s.businessName;
@@ -152,6 +167,8 @@ class SettingsController extends GetxController {
         themeMode: themeMode.value == AppThemeMode.dark ? 'dark' : 'light',
         pinHash: _pinHash.value,
         compactMode: compactMode.value,
+        storeType: storeType.value,
+        setupDone: setupDone.value,
       );
 
   Future<void> _persist() async => _db.saveSettings(_buildSettings());
@@ -159,15 +176,76 @@ class SettingsController extends GetxController {
   // ── Profile ───────────────────────────────────────────────────────────────
 
   Future<void> saveProfile() async {
-    businessName.value = businessNameCtrl.text.trim();
-    ownerName.value = ownerNameCtrl.text.trim();
-    businessPhone.value = phoneCtrl.text.trim();
-    businessAddress.value = addressCtrl.text.trim();
-    taxNumber.value = taxNumberCtrl.text.trim();
-    businessEmail.value = emailCtrl.text.trim();
-    await _persist();
-    _snack('✅ Saved', 'Business profile updated', const Color(0xFF0D2E1F),
-        const Color(0xFF00C896));
+    try {
+      businessName.value = businessNameCtrl.text.trim();
+      ownerName.value = ownerNameCtrl.text.trim();
+      businessPhone.value = phoneCtrl.text.trim();
+      businessAddress.value = addressCtrl.text.trim();
+      taxNumber.value = taxNumberCtrl.text.trim();
+      businessEmail.value = emailCtrl.text.trim();
+      await _persist();
+
+      // Read it back — never tell the user "Saved" unless it really is.
+      final saved = await _db.getSettings();
+      if (saved.businessName != businessName.value ||
+          saved.phone != businessPhone.value) {
+        throw Exception('The database did not keep the new values');
+      }
+      _snack('✅ Saved', 'Business profile updated', const Color(0xFF0D2E1F),
+          const Color(0xFF00C896));
+    } catch (e) {
+      _snack('❌ Not saved', e.toString(), const Color(0xFF2A1A1A),
+          const Color(0xFFFF4D6A));
+    }
+  }
+
+  // ── First-run setup ───────────────────────────────────────────────────────
+
+  /// Called by the Setup Wizard. Saves the store details + store type, marks
+  /// setup as done, and verifies by reading the database back.
+  Future<bool> completeSetup({
+    required String name,
+    required String phone,
+    required String owner,
+    required String address,
+    required StoreType type,
+  }) async {
+    try {
+      businessNameCtrl.text = name;
+      phoneCtrl.text = phone;
+      ownerNameCtrl.text = owner;
+      addressCtrl.text = address;
+
+      businessName.value = name;
+      businessPhone.value = phone;
+      ownerName.value = owner;
+      businessAddress.value = address;
+      storeType.value = type.name;
+      setupDone.value = true;
+
+      await _persist();
+
+      final saved = await _db.getSettings();
+      if (!saved.setupDone ||
+          saved.businessName != name ||
+          saved.phone != phone ||
+          saved.storeType != type.name) {
+        throw Exception('Setup values were not stored');
+      }
+
+      // Starter categories / icons for the chosen store type
+      // (shoes → Men Shoes, Slippers …; fabric → Lawn, Cotton …).
+      // A problem here must never block finishing the setup.
+      try {
+        await _db.applyStoreTypeDefaults(StoreProfile.of(type.name));
+      } catch (_) {}
+      return true;
+    } catch (e) {
+      setupDone.value = false;
+      _snack('❌ Setup failed', e.toString(), const Color(0xFF2A1A1A),
+          const Color(0xFFFF4D6A));
+      return false;
+    }
   }
 
   // ── Theme ─────────────────────────────────────────────────────────────────

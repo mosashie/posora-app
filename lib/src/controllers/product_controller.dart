@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:posora/db/database_services.dart';
 import 'package:posora/src/controllers/pos_controller.dart';
 import 'package:posora/src/models/app_models.dart';
+import 'package:posora/src/utils/barcode_utils.dart';
 import 'package:posora/utils/utils.dart';
 
 class ProductsController extends GetxController {
@@ -57,7 +58,14 @@ class ProductsController extends GetxController {
     }
     if (searchQuery.value.isNotEmpty) {
       final q = searchQuery.value.toLowerCase();
-      list = list.where((p) => p.name.toLowerCase().contains(q)).toList();
+      list = list
+          .where((p) =>
+              p.name.toLowerCase().contains(q) ||
+              p.article.toLowerCase().contains(q) ||
+              p.brand.toLowerCase().contains(q) ||
+              p.sku.toLowerCase().contains(q) ||
+              p.barcode.contains(q))
+          .toList();
     }
     return list;
   }
@@ -79,6 +87,52 @@ class ProductsController extends GetxController {
     _snack('✅ Added', '"${p.name}" added');
   }
 
+  /// Adds one product per size (same article / colour / price), each with its
+  /// own stock and its own generated barcode. One snackbar for the lot.
+  Future<List<ProductModel>> addProductSizes(
+      ProductModel base, List<String> sizes) async {
+    final used = _usedBarcodes();
+    final out = <ProductModel>[];
+    for (final s in sizes) {
+      final code = BarcodeUtils.generateEan13(used);
+      used.add(code);
+      final p = base.copyWith(size: s, barcode: code);
+      final named = ProductModel(
+        id: generateId(),
+        name: composeName(base.name, base.color, s),
+        categoryId: p.categoryId,
+        price: p.price,
+        costPrice: p.costPrice,
+        stock: p.stock,
+        lowStockAlert: p.lowStockAlert,
+        emoji: p.emoji,
+        isActive: p.isActive,
+        barcode: code,
+        unit: p.unit,
+        expiryDate: p.expiryDate,
+        createdAt: base.createdAt,
+        updatedAt: base.updatedAt,
+        article: p.article,
+        color: p.color,
+        size: s,
+      );
+      await _db.saveProduct(named);
+      products.add(named);
+      out.add(named);
+    }
+    _refreshPos();
+    _snack('✅ Added', '${out.length} sizes added (each has its own barcode)');
+    return out;
+  }
+
+  /// "Clarks Kids - BROWN - 5": the name POS, receipts and search all show.
+  static String composeName(String base, String color, String size) {
+    final parts = <String>[base.trim()];
+    if (color.trim().isNotEmpty) parts.add(color.trim());
+    if (size.trim().isNotEmpty) parts.add(size.trim());
+    return parts.join(' - ');
+  }
+
   Future<void> updateProduct(ProductModel updated) async {
     await _db.updateProduct(updated);
     final idx = products.indexWhere((p) => p.id == updated.id);
@@ -88,6 +142,60 @@ class ProductsController extends GetxController {
     }
     _refreshPos();
     _snack('✅ Saved', '"${updated.name}" updated');
+  }
+
+  // ── Barcodes ──────────────────────────────────────────────────────────────
+
+  Set<String> _usedBarcodes({String? exceptId}) => products
+      .where((p) => p.id != exceptId && p.barcode.isNotEmpty)
+      .map((p) => p.barcode)
+      .toSet();
+
+  /// A fresh in-store EAN-13 that no other product uses.
+  String newUniqueBarcode({String? exceptId}) =>
+      BarcodeUtils.generateEan13(_usedBarcodes(exceptId: exceptId));
+
+  /// Name of the OTHER product already using [code], or null if it's free.
+  String? barcodeOwner(String code, {String? exceptId}) => products
+      .firstWhereOrNull((p) => p.id != exceptId && p.barcode == code)
+      ?.name;
+
+  /// Gives [p] a barcode (and saves it) if it has none. Returns the product.
+  Future<ProductModel> ensureBarcode(ProductModel p) async {
+    if (p.barcode.isNotEmpty) return p;
+    final updated =
+        p.copyWith(barcode: newUniqueBarcode(exceptId: p.id));
+    await _db.updateProduct(updated);
+    final idx = products.indexWhere((x) => x.id == p.id);
+    if (idx != -1) {
+      products[idx] = updated;
+      products.refresh();
+    }
+    _refreshPos();
+    return updated;
+  }
+
+  /// Bulk: gives every product that has no barcode a new one.
+  /// Returns how many were generated.
+  Future<int> generateMissingBarcodes() async {
+    final missing = products.where((p) => p.barcode.isEmpty).toList();
+    if (missing.isEmpty) {
+      _snack('Barcodes', 'Every product already has a barcode');
+      return 0;
+    }
+    final used = _usedBarcodes();
+    for (final p in missing) {
+      final code = BarcodeUtils.generateEan13(used);
+      used.add(code);
+      final updated = p.copyWith(barcode: code);
+      await _db.updateProduct(updated);
+      final idx = products.indexWhere((x) => x.id == p.id);
+      if (idx != -1) products[idx] = updated;
+    }
+    products.refresh();
+    _refreshPos();
+    _snack('✅ Barcodes ready', '${missing.length} products got a new barcode');
+    return missing.length;
   }
 
   Future<void> deleteProduct(String id) async {

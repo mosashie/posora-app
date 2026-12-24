@@ -13,19 +13,22 @@
 //   SSSS      = random 4-digit serial (makes every key unique)
 //   XXXXXXXX  = first 8 hex chars of HMAC-SHA256(secret, message)
 //
-// No device ID, no MAC, no shop name: the key only proves "Mellitron Tech
-// issued this, for this plan". The app remembers every key it has already
-// accepted, so the same key cannot be typed in twice on one install.
+// STORE ID: every install creates a random Store ID the first time it runs
+// (e.g. K7M2P-9QX4D). It is NOT read from the hardware/MAC — it is just a
+// random label stored in the app's own database. The Store ID is mixed into
+// the signature, so a key made for one store does NOT work in another.
+// Flow: shop owner sends you the Store ID shown on the key screen →
+// you run keygen with that ID → you send the key back.
 //
-// ⚠️ A key is NOT locked to one PC any more — if a shop owner shares a key
-// with another shop, it will work there too (once per install). That is the
-// trade-off of removing the device check. Since you issue each key by hand,
-// this is easy to police: note the key + shop when you send it.
+// (If the app's database is wiped / reinstalled from scratch, the shop gets
+// a NEW Store ID and needs a new key. Later, when stores get cloud accounts,
+// the account ID replaces this.)
 //
 // ⚠️ `_secret` is compiled into the .exe. Change it ONCE before you ship,
 // then never change it again (all previously issued keys depend on it).
 
 import 'dart:convert';
+import 'dart:math';
 import 'package:crypto/crypto.dart';
 
 enum LicensePlan {
@@ -65,8 +68,32 @@ class LicenseKeyAlgo {
   // ⚠️ Change before shipping, then NEVER change again.
   static const _secret = 'MellitronTech-Posora-2026-CHANGE-THIS-SECRET';
 
-  static String _message(LicensePlan plan, String yymmdd, String serial) =>
-      'MellitronTech|${plan.code}|$yymmdd|$serial';
+  // ── Store ID helpers ────────────────────────────────────────────────────
+  // Alphabet without 0/O/1/I/L so it is easy to read out over the phone.
+  static const _idChars = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+
+  /// Creates a new random Store ID, e.g. "K7M2P-9QX4D".
+  static String newStoreId() {
+    final r = Random.secure();
+    final raw =
+        List.generate(10, (_) => _idChars[r.nextInt(_idChars.length)]).join();
+    return formatStoreId(raw);
+  }
+
+  /// Uppercase, letters+digits only (so dashes/spaces typed by a human or
+  /// pasted in WhatsApp don't matter).
+  static String normalizeStoreId(String s) =>
+      s.toUpperCase().replaceAll(RegExp(r'[^A-Z0-9]'), '');
+
+  /// "K7M2P9QX4D" → "K7M2P-9QX4D"
+  static String formatStoreId(String s) {
+    final n = normalizeStoreId(s);
+    return n.length == 10 ? '${n.substring(0, 5)}-${n.substring(5)}' : n;
+  }
+
+  static String _message(
+          LicensePlan plan, String yymmdd, String serial, String storeId) =>
+      'MellitronTech|${plan.code}|$yymmdd|$serial|${normalizeStoreId(storeId)}';
 
   static String _sign(String message) {
     final mac = Hmac(sha256, utf8.encode(_secret));
@@ -86,15 +113,17 @@ class LicenseKeyAlgo {
   static String generate({
     required LicensePlan plan,
     required String serial, // exactly 4 digits
+    required String storeId, // the shop's Store ID, shown on its key screen
     DateTime? date,
   }) {
     final yymmdd = _yymmdd(date ?? DateTime.now());
-    final sig = _sign(_message(plan, yymmdd, serial));
+    final sig = _sign(_message(plan, yymmdd, serial, storeId));
     return '${plan.code}-$yymmdd-$serial-$sig';
   }
 
-  /// Returns the parsed key if (and only if) the signature is valid.
-  static ParsedKey? parse(String key) {
+  /// Returns the parsed key if (and only if) the signature is valid FOR THIS
+  /// STORE ID.
+  static ParsedKey? parse(String key, {required String storeId}) {
     final cleaned = key.trim().toUpperCase().replaceAll(RegExp(r'\s'), '');
     final p = cleaned.split('-');
     if (p.length != 4) return null;
@@ -109,7 +138,7 @@ class LicenseKeyAlgo {
     if (serial.length != 4 || int.tryParse(serial) == null) return null;
     if (sig.length != 8) return null;
 
-    if (_sign(_message(plan, yymmdd, serial)) != sig) return null;
+    if (_sign(_message(plan, yymmdd, serial, storeId)) != sig) return null;
     return ParsedKey(plan: plan, issuedOn: yymmdd, serial: serial, sig: sig);
   }
 }

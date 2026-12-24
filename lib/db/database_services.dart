@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:path/path.dart' as p;
 import 'package:file_picker/file_picker.dart';
 import 'package:posora/src/models/app_models.dart';
+import 'package:posora/src/store/store_profile.dart';
 import 'package:posora/utils/utils.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -36,351 +37,84 @@ class DatabaseService {
     await _seedIfEmpty();
   }
 
+  /// A brand-new database gets NO demo products / customers / expenses any
+  /// more. The categories come from the store type picked in the setup
+  /// wizard (see [applyStoreTypeDefaults]). Only the built-in "Walk-in
+  /// Customer" is created, because the POS needs it.
   Future<void> _seedIfEmpty() async {
+    final db = await DatabaseHelper.instance.database;
+    final rows = await db
+        .query('customers', where: 'id = ?', whereArgs: ['walk-in'], limit: 1);
+    if (rows.isNotEmpty) return;
     final catCount = await _catDao.count();
-    if (catCount > 0) return; // already seeded
-
-    debugPrint('[DB] Seeding initial data...');
-
-    // ── Categories
-    final cats = [
-      CategoryModel(
-          id: newId(),
-          name: 'Groceries',
-          emoji: '🛒',
-          color: '#4F6EF7',
-          createdAt: DateTime.now()),
-      CategoryModel(
-          id: newId(),
-          name: 'Beverages',
-          emoji: '🥤',
-          color: '#00C896',
-          createdAt: DateTime.now()),
-      CategoryModel(
-          id: newId(),
-          name: 'Snacks',
-          emoji: '🍟',
-          color: '#FF8C42',
-          createdAt: DateTime.now()),
-      CategoryModel(
-          id: newId(),
-          name: 'Personal',
-          emoji: '🧴',
-          color: '#9B59B6',
-          createdAt: DateTime.now()),
-    ];
-    for (final c in cats) await _catDao.insert(c);
-
-    // ── Products
+    if (catCount > 0) return; // existing shop — leave its data alone
     final now = DateTime.now();
-    final products = [
-      ProductModel(
-          id: newId(),
-          name: 'Basmati Rice 1kg',
-          categoryId: cats[0].id,
-          price: 280,
-          costPrice: 220,
-          stock: 45,
-          emoji: '🍚',
-          createdAt: now,
-          updatedAt: now),
-      ProductModel(
-          id: newId(),
-          name: 'Sunflower Oil 1L',
-          categoryId: cats[0].id,
-          price: 420,
-          costPrice: 340,
-          stock: 30,
-          emoji: '🫙',
-          createdAt: now,
-          updatedAt: now),
-      ProductModel(
-          id: newId(),
-          name: 'Atta Flour 5kg',
-          categoryId: cats[0].id,
-          price: 650,
-          costPrice: 520,
-          stock: 20,
-          emoji: '🌾',
-          createdAt: now,
-          updatedAt: now),
-      ProductModel(
-          id: newId(),
-          name: 'Sugar 1kg',
-          categoryId: cats[0].id,
-          price: 140,
-          costPrice: 110,
-          stock: 60,
-          emoji: '🍬',
-          createdAt: now,
-          updatedAt: now),
-      ProductModel(
-          id: newId(),
-          name: 'Salt 800g',
-          categoryId: cats[0].id,
-          price: 60,
-          costPrice: 40,
-          stock: 80,
-          emoji: '🧂',
-          createdAt: now,
-          updatedAt: now),
-      ProductModel(
-          id: newId(),
-          name: 'Pepsi 1.5L',
-          categoryId: cats[1].id,
-          price: 120,
-          costPrice: 90,
-          stock: 24,
-          emoji: '🥤',
-          createdAt: now,
-          updatedAt: now),
-      ProductModel(
-          id: newId(),
-          name: 'Mineral Water 1L',
-          categoryId: cats[1].id,
-          price: 50,
-          costPrice: 30,
-          stock: 48,
-          emoji: '💧',
-          createdAt: now,
-          updatedAt: now),
-      ProductModel(
-          id: newId(),
-          name: 'Nestle Milk 1L',
-          categoryId: cats[1].id,
-          price: 230,
-          costPrice: 185,
-          stock: 18,
-          emoji: '🥛',
-          createdAt: now,
-          updatedAt: now),
-      ProductModel(
-          id: newId(),
-          name: 'Lays Masala',
-          categoryId: cats[2].id,
-          price: 30,
-          costPrice: 20,
-          stock: 100,
-          emoji: '🍟',
-          createdAt: now,
-          updatedAt: now),
-      ProductModel(
-          id: newId(),
-          name: 'Pringles Original',
-          categoryId: cats[2].id,
-          price: 250,
-          costPrice: 190,
-          stock: 15,
-          emoji: '🥔',
-          createdAt: now,
-          updatedAt: now),
-      ProductModel(
-          id: newId(),
-          name: 'Kurkure',
-          categoryId: cats[2].id,
-          price: 20,
-          costPrice: 13,
-          stock: 120,
-          emoji: '🌽',
-          createdAt: now,
-          updatedAt: now),
-      ProductModel(
-          id: newId(),
-          name: 'Biscuit Pack',
-          categoryId: cats[2].id,
-          price: 45,
-          costPrice: 32,
-          stock: 60,
-          emoji: '🍪',
-          createdAt: now,
-          updatedAt: now),
-      ProductModel(
-          id: newId(),
-          name: 'Shampoo 200ml',
-          categoryId: cats[3].id,
-          price: 180,
-          costPrice: 130,
-          stock: 25,
-          emoji: '🧴',
-          createdAt: now,
-          updatedAt: now),
-      ProductModel(
-          id: newId(),
-          name: 'Soap Bar',
-          categoryId: cats[3].id,
-          price: 65,
-          costPrice: 45,
-          stock: 40,
-          emoji: '🧼',
-          createdAt: now,
-          updatedAt: now),
-      ProductModel(
-          id: newId(),
-          name: 'Toothpaste',
-          categoryId: cats[3].id,
-          price: 120,
-          costPrice: 85,
-          stock: 30,
-          emoji: '🦷',
-          createdAt: now,
-          updatedAt: now),
-    ];
-    for (final p in products) await _prodDao.insert(p);
+    await _custDao.insert(CustomerModel(
+        id: 'walk-in',
+        name: 'Walk-in Customer',
+        phone: '—',
+        address: 'Walk-in',
+        isActive: true,
+        joinedDate: now,
+        createdAt: now,
+        updatedAt: now));
+  }
 
-    // ── Customers
-    final customers = [
-      CustomerModel(
-          id: 'walk-in',
-          name: 'Walk-in Customer',
-          phone: '—',
-          address: 'Walk-in',
-          isActive: true,
-          joinedDate: DateTime.now(),
-          createdAt: now,
-          updatedAt: now),
-      CustomerModel(
-          id: newId(),
-          name: 'Ali Hassan',
-          phone: '0312-3456789',
-          address: 'House 12, Block B, PECHS, Karachi',
-          kataBalance: 18500,
-          totalSpent: 145000,
-          totalVisits: 42,
-          joinedDate: DateTime(2023, 3, 15),
-          lastVisit: DateTime(2026, 4, 20),
-          createdAt: now,
-          updatedAt: now),
-      CustomerModel(
-          id: newId(),
-          name: 'Fatima Bibi',
-          phone: '0321-9876543',
-          address: 'Flat 4C, Defence Phase 5, Karachi',
-          kataBalance: 12000,
-          totalSpent: 89000,
-          totalVisits: 28,
-          joinedDate: DateTime(2023, 7, 1),
-          lastVisit: DateTime(2026, 4, 22),
-          createdAt: now,
-          updatedAt: now),
-      CustomerModel(
-          id: newId(),
-          name: 'Tariq Bhai',
-          phone: '0333-1112222',
-          address: 'Shop 7, Burns Road, Karachi',
-          kataBalance: 8200,
-          totalSpent: 210000,
-          totalVisits: 95,
-          joinedDate: DateTime(2022, 1, 10),
-          lastVisit: DateTime(2026, 4, 18),
-          createdAt: now,
-          updatedAt: now),
-      CustomerModel(
-          id: newId(),
-          name: 'Zara Shop',
-          phone: '0345-5556666',
-          address: 'Plot 22, Gulshan-e-Iqbal, Karachi',
-          kataBalance: 0,
-          totalSpent: 55000,
-          totalVisits: 18,
-          joinedDate: DateTime(2024, 2, 20),
-          lastVisit: DateTime(2026, 4, 25),
-          createdAt: now,
-          updatedAt: now),
-    ];
-    for (final c in customers) await _custDao.insert(c);
+  // Names created by the OLD built-in demo data. If a database holds nothing
+  // but these (and has no sales), it is safe to swap them for the categories
+  // of the chosen store type.
+  static const _demoCategoryNames = {
+    'Groceries', 'Beverages', 'Snacks', 'Personal'
+  };
+  static const _demoProductNames = {
+    'Basmati Rice 1kg', 'Sunflower Oil 1L', 'Atta Flour 5kg', 'Sugar 1kg',
+    'Salt 800g', 'Pepsi 1.5L', 'Mineral Water 1L', 'Nestle Milk 1L',
+    'Lays Masala', 'Pringles Original', 'Kurkure', 'Biscuit Pack',
+    'Shampoo 200ml', 'Soap Bar', 'Toothpaste',
+  };
 
-    // ── Expenses
-    final expenses = [
-      ExpenseModel(
-          id: newId(),
-          title: 'Ahmad (Cashier)',
-          category: ExpenseCategory.salary,
-          amount: 22000,
-          date: DateTime(2026, 4, 30),
-          recurrence: Recurrence.monthly,
-          paidTo: 'Ahmad Raza',
-          paymentMethod: 'Cash',
-          createdAt: now,
-          updatedAt: now),
-      ExpenseModel(
-          id: newId(),
-          title: 'Bilal (Delivery)',
-          category: ExpenseCategory.salary,
-          amount: 18000,
-          date: DateTime(2026, 4, 30),
-          recurrence: Recurrence.monthly,
-          paidTo: 'Bilal Khan',
-          paymentMethod: 'EasyPaisa',
-          createdAt: now,
-          updatedAt: now),
-      ExpenseModel(
-          id: newId(),
-          title: 'Usman (Helper)',
-          category: ExpenseCategory.salary,
-          amount: 12000,
-          date: DateTime(2026, 4, 28),
-          recurrence: Recurrence.monthly,
-          paidTo: 'Usman Ali',
-          paymentMethod: 'Cash',
-          createdAt: now,
-          updatedAt: now),
-      ExpenseModel(
-          id: newId(),
-          title: 'Electricity Bill',
-          category: ExpenseCategory.bill,
-          amount: 8500,
-          date: DateTime(2026, 4, 25),
-          recurrence: Recurrence.monthly,
-          paidTo: 'KESC',
-          paymentMethod: 'Bank Transfer',
-          createdAt: now,
-          updatedAt: now),
-      ExpenseModel(
-          id: newId(),
-          title: 'Shop Rent',
-          category: ExpenseCategory.bill,
-          amount: 35000,
-          date: DateTime(2026, 4, 1),
-          recurrence: Recurrence.monthly,
-          paidTo: 'Landlord',
-          paymentMethod: 'Cash',
-          createdAt: now,
-          updatedAt: now),
-      ExpenseModel(
-          id: newId(),
-          title: 'Internet Bill',
-          category: ExpenseCategory.bill,
-          amount: 1800,
-          date: DateTime(2026, 4, 10),
-          recurrence: Recurrence.monthly,
-          paidTo: 'PTCL',
-          paymentMethod: 'Online',
-          createdAt: now,
-          updatedAt: now),
-      ExpenseModel(
-          id: newId(),
-          title: 'Packaging Material',
-          category: ExpenseCategory.other,
-          amount: 2400,
-          date: DateTime(2026, 4, 18),
-          paidTo: 'Supplier',
-          paymentMethod: 'Cash',
-          createdAt: now,
-          updatedAt: now),
-      ExpenseModel(
-          id: newId(),
-          title: 'Repair — Fridge',
-          category: ExpenseCategory.other,
-          amount: 4500,
-          date: DateTime(2026, 4, 12),
-          paidTo: 'Mechanic',
-          paymentMethod: 'Cash',
-          createdAt: now,
-          updatedAt: now),
-    ];
-    for (final e in expenses) await _expenseDao.insert(e);
+  /// Called when the setup wizard finishes. Gives a new shop the categories
+  /// of its store type (shoes → Men Shoes, Slippers …; fabric → Lawn,
+  /// Cotton …).
+  ///   • empty database, or only the old demo data → replaced
+  ///   • a shop that already has its own data → nothing is deleted;
+  ///     for a non-general type the missing starter categories are added
+  Future<void> applyStoreTypeDefaults(StoreProfile profile) async {
+    final db = await DatabaseHelper.instance.database;
+    await db.transaction((txn) async {
+      final cats = await txn.query('categories');
+      final prods = await txn.query('products');
+      final saleRows = await txn.rawQuery('SELECT COUNT(*) AS c FROM sales');
+      final sales = ((saleRows.first['c'] as num?) ?? 0).toInt();
 
-    debugPrint('[DB] Seed complete ✅');
+      final onlyDemo = sales == 0 &&
+          prods.every((r) => _demoProductNames.contains(r['name'])) &&
+          cats.every((r) => _demoCategoryNames.contains(r['name']));
+
+      if (onlyDemo) {
+        await txn.delete('products');
+        await txn.delete('categories');
+      } else if (profile.type == StoreType.general) {
+        return; // existing grocery shop: keep exactly what it has
+      }
+
+      final have = (onlyDemo ? <Map<String, Object?>>[] : cats)
+          .map((r) => (r['name'] as String).toLowerCase())
+          .toSet();
+      final now = DateTime.now().toIso8601String();
+      for (final c in profile.defaultCategories) {
+        if (have.contains(c.name.toLowerCase())) continue;
+        await txn.insert('categories', {
+          'id': newId(),
+          'name': c.name,
+          'emoji': c.emoji,
+          'color': c.color,
+          'created_at': now,
+        });
+      }
+    });
+    DatabaseHelper.instance.notifyChange('categories');
+    DatabaseHelper.instance.notifyChange('products');
   }
 
   // ── Category operations ───────────────────────────────────────────────────

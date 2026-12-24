@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:posora/src/controllers/product_controller.dart';
+import 'package:posora/src/controllers/settings_controller.dart';
 
 import 'package:posora/src/models/app_models.dart';
 import 'package:posora/src/theme/ai_app_theme.dart';
@@ -17,11 +18,12 @@ class _CategoryFormSheetState extends State<CategoryFormSheet> {
   final ctrl = Get.find<ProductsController>();
   late final TextEditingController _nameCtrl;
   String _emoji = '📦';
+  late final List<String> _emojis;
   String _color = '#4F6EF7';
 
   bool get _isEditing => widget.category != null;
 
-  final _emojis = [
+  static const List<String> _generalEmojis = [
     '🛒',
     '🥤',
     '🍟',
@@ -73,7 +75,11 @@ class _CategoryFormSheetState extends State<CategoryFormSheet> {
   void initState() {
     super.initState();
     _nameCtrl = TextEditingController(text: widget.category?.name ?? '');
-    _emoji = widget.category?.emoji ?? '📦';
+    final profile = Get.find<SettingsController>().profile;
+    _emojis = profile.productEmojis.isNotEmpty
+        ? profile.productEmojis
+        : _generalEmojis;
+    _emoji = widget.category?.emoji ?? profile.defaultEmoji;
     _color = widget.category?.color ?? '#4F6EF7';
   }
 

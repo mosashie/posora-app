@@ -676,6 +676,11 @@ class SettingsDao {
   Future<void> update(AppSettings s) async {
     final db = await _db;
     final map = s.toMap()..remove('id');
-    await db.update('settings', map, where: 'id = ?', whereArgs: [1]);
+    final n = await db.update('settings', map, where: 'id = ?', whereArgs: [1]);
+    if (n == 0) {
+      // Row was missing — an UPDATE would have silently saved nothing.
+      await db.insert('settings', s.toMap(),
+          conflictAlgorithm: ConflictAlgorithm.replace);
+    }
   }
 }

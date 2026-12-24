@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
+import 'package:posora/src/controllers/auth/auth_controller.dart';
 import 'package:posora/src/controllers/sales_controller.dart';
+import 'package:posora/src/models/user_model.dart';
 
 import 'package:posora/src/models/app_models.dart';
 import 'package:posora/src/theme/ai_app_theme.dart';
@@ -368,7 +370,8 @@ class _SaleCard extends StatelessWidget {
               Text(
                 '${sw.customer?.name ?? 'Walk-in'}  ·  '
                 '${sw.items.length} item${sw.items.length == 1 ? '' : 's'}  ·  '
-                '${_fmtDateShort(sale.createdAt)}',
+                '${_fmtDateShort(sale.createdAt)}'
+                '${sale.userName.isEmpty ? '' : '  ·  by ${sale.userName}'}',
                 style: TextStyle(color: C.textSub, fontSize: 11),
               ),
             ]),
@@ -452,7 +455,7 @@ class _SaleDetailDialog extends StatelessWidget {
                   style: TextStyle(color: C.textSub, fontSize: 13)),
               const Spacer(),
               // Return button — only for positive sales
-              if (!isReturn)
+              if (!isReturn && AuthController.to.can(Perm.salesReturn))
                 GestureDetector(
                   onTap: () {
                     Get.back();
