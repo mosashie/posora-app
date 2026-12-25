@@ -71,4 +71,12 @@ Name: "{group}\Uninstall {#MyAppName}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
 
 [Run]
+; Let other PCs in the shop reach this PC when it is the main PC (Multi-PC).
+; Private/domain networks only; data port 8765 (TCP) and finder port 8766 (UDP).
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""Posora Multi-PC"" dir=in action=allow protocol=TCP localport=8765 profile=private,domain"; Flags: runhidden; StatusMsg: "Allowing Posora on the shop network..."
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""Posora Multi-PC finder"" dir=in action=allow protocol=UDP localport=8766 profile=private,domain"; Flags: runhidden
 Filename: "{app}\{#MyAppExeName}"; Description: "Launch {#MyAppName}"; Flags: nowait postinstall skipifsilent
+
+[UninstallRun]
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Posora Multi-PC"""; Flags: runhidden; RunOnceId: "DelFw1"
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Posora Multi-PC finder"""; Flags: runhidden; RunOnceId: "DelFw2"
