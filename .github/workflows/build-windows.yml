@@ -1,0 +1,113 @@
+# Builds the Windows installer on GitHub (no Windows PC needed).
+#
+# New release / update:   git tag v1.0.1 && git push origin v1.0.1
+# Test build only:        GitHub → Actions → "Build Windows installer" → Run workflow
+#
+# Result: GitHub → Releases → vX.Y.Z → Posora-Setup-X.Y.Z.exe
+# The same release also carries posora-latest.json, which running Posora apps
+# read to show "Update available".
+#
+# One-time setup: repo → Settings → Secrets and variables → Actions →
+# New repository secret → name POSORA_SECRET → your licence secret.
+
+name: Build Windows installer
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Version
+        id: ver
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            V="${GITHUB_REF#refs/tags/v}"
+          else
+            V="$(grep '^version:' pubspec.yaml | sed 's/version: *//; s/+.*//')"
+          fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "Building version $V"
+
+      - name: Check the licence secret
+        shell: bash
+        env:
+          POSORA_SECRET: ${{ secrets.POSORA_SECRET }}
+        run: |
+          if [ -z "$POSORA_SECRET" ]; then
+            echo "::error::Repository secret POSORA_SECRET is not set (Settings → Secrets and variables → Actions)."
+            exit 1
+          fi
+
+      - name: Windows project files (if the repo has none)
+        shell: bash
+        run: |
+          if [ ! -d windows ]; then flutter create --platforms=windows --project-name posora .; fi
+
+      - run: flutter pub get
+
+      - name: Build Windows app
+        shell: bash
+        env:
+          POSORA_SECRET: ${{ secrets.POSORA_SECRET }}
+        run: |
+          flutter build windows --release \
+            --build-name="${{ steps.ver.outputs.version }}" \
+            --build-number="${{ github.run_number }}" \
+            --dart-define=POSORA_SECRET="$POSORA_SECRET"
+          ls build/windows/x64/runner/Release
+
+      - name: Download Microsoft VC++ runtime
+        shell: pwsh
+        run: Invoke-WebRequest https://aka.ms/vs/17/release/vc_redist.x64.exe -OutFile vc_redist.x64.exe
+
+      - name: Build installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress; }
+          & $iscc "/DMyAppVersion=${{ steps.ver.outputs.version }}" posora_setup.iss
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Get-ChildItem installer_output
+
+      - name: Update file for the in-app "Update available" message
+        shell: bash
+        run: |
+          V="${{ steps.ver.outputs.version }}"
+          cat > installer_output/posora-latest.json <<JSON
+          {
+            "latestVersion": "$V",
+            "downloadUrl": "https://github.com/${{ github.repository }}/releases/download/v$V/Posora-Setup-$V.exe",
+            "releaseNotes": "Posora $V"
+          }
+          JSON
+          cat installer_output/posora-latest.json
+
+      - name: Keep the installer from this run
+        uses: actions/upload-artifact@v4
+        with:
+          name: Posora-Setup-${{ steps.ver.outputs.version }}
+          path: installer_output/*
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            installer_output/Posora-Setup-*.exe
+            installer_output/posora-latest.json
+          generate_release_notes: true
