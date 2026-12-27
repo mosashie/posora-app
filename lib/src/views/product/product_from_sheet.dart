@@ -209,10 +209,9 @@ class _ProductFormSheetState extends State<ProductFormSheet> {
 
   void _restorePosScanner() {
     try {
-      ScannerService.to.setListener(Get.find<PosController>().onScanResult);
-    } catch (_) {
-      ScannerService.to.setListener(null);
-    }
+      // back to the visible screen's own scanner (nobody when not on POS)
+      ScannerService.to.restoreDefault();
+    } catch (_) {}
   }
 
   @override

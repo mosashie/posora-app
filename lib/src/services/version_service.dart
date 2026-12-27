@@ -43,7 +43,8 @@ class VersionService {
   static final VersionService instance = VersionService._();
 
   /// ⬇️ Put the public https address of your JSON file here.
-  static const String updateInfoUrl = '';
+  static const String updateInfoUrl =
+      'https://github.com/mosashie/posora-app/releases/latest/download/posora-latest.json';
 
   Future<UpdateInfo?> check() async {
     if (updateInfoUrl.isEmpty) return null;

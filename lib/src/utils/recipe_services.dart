@@ -1,6 +1,7 @@
 // lib/src/utils/recipe_services.dart
 
 import 'dart:io';
+import 'dart:typed_data';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:pdf/pdf.dart';
@@ -9,6 +10,7 @@ import 'package:printing/printing.dart';
 import 'package:get/get.dart';
 import 'package:posora/src/controllers/settings_controller.dart';
 import 'package:posora/src/models/app_models.dart';
+import 'package:posora/src/services/store_logo_service.dart';
 import 'package:flutter/material.dart' show Color, debugPrint, Icon, Icons;
 
 class ReceiptService {
@@ -83,23 +85,8 @@ class ReceiptService {
     try {
       await _loadFonts();
       final doc = await _buildPdf(sale: sale, items: items, customer: customer);
-
-      if (Platform.isWindows || Platform.isMacOS || Platform.isLinux) {
-        final bytes = await doc.save();
-        final dir = await getApplicationDocumentsDirectory();
-        final name = 'Receipt-${sale.invoiceNo}.pdf';
-        final file = File('${dir.path}/$name');
-        await file.writeAsBytes(bytes);
-        Get.snackbar('💾 PDF Saved', '${dir.path}/$name',
-            backgroundColor: const Color(0xFF0D2E1F),
-            colorText: const Color(0xFF00C896),
-            duration: const Duration(seconds: 4),
-            snackPosition: SnackPosition.BOTTOM);
-      } else {
-        final bytes = await doc.save();
-        await Printing.sharePdf(
-            bytes: bytes, filename: 'Receipt-${sale.invoiceNo}.pdf');
-      }
+      final bytes = await doc.save();
+      await _saveAndOpen(bytes, 'Receipt-${sale.invoiceNo}.pdf');
     } catch (e) {
       _err('Save failed', e.toString());
     }
@@ -113,10 +100,9 @@ class ReceiptService {
     final s = _settings;
     final doc = pw.Document();
 
-    const double baseHeight = 320;
-    const double itemHeight = 18;
-    final double totalHeight = baseHeight + (items.length * itemHeight);
-    final fmt = PdfPageFormat(226, totalHeight, marginAll: 10);
+    // Roll-paper width, as short as the receipt needs (saves paper).
+    const fmt = PdfPageFormat(226, double.infinity,
+        marginLeft: 7, marginRight: 7, marginTop: 5, marginBottom: 5);
 
     doc.addPage(pw.Page(
       pageFormat: fmt,
@@ -128,130 +114,191 @@ class ReceiptService {
             ? pw.TextStyle(font: _bold, fontSize: size)
             : pw.TextStyle(fontSize: size, fontWeight: pw.FontWeight.bold);
 
+        // Header: logo, store name, address. The shop number is printed
+        // ONCE, at the bottom ("Contact:").
+
         return pw.Column(
             crossAxisAlignment: pw.CrossAxisAlignment.center,
             children: [
+              if (StoreLogoService.instance.hasLogo) _logoWidget(),
               pw.Text(s.businessName,
-                  style: b(15), textAlign: pw.TextAlign.center),
-              if (s.phone.isNotEmpty)
-                pw.Text('Tel: ${s.phone}',
-                    style: n(9), textAlign: pw.TextAlign.center),
-              if (s.ownerName.isNotEmpty)
-                pw.Text(s.ownerName,
-                    style: n(8), textAlign: pw.TextAlign.center),
+                  style: b(10.5), textAlign: pw.TextAlign.center),
               if (s.address.isNotEmpty)
-                pw.Text(s.address, style: n(7), textAlign: pw.TextAlign.center),
-              pw.SizedBox(height: 5),
-              pw.Divider(thickness: 1),
-              pw.SizedBox(height: 3),
-              // Invoice number + date/time on one line, as requested
+                pw.Text('Address: ${s.address}',
+                    style: n(6.5), textAlign: pw.TextAlign.center),
+              pw.SizedBox(height: 2),
+              pw.Divider(thickness: 0.5, height: 3),
               pw.Row(
                   mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
                   children: [
-                    pw.Text('Invoice: ${sale.invoiceNo}', style: b(9)),
+                    pw.Text('Inv: ${sale.invoiceNo}', style: b(8)),
                     pw.Text(
                         '${_fmtDate(sale.createdAt)}, ${_fmtTime(sale.createdAt)}',
-                        style: n(8)),
+                        style: n(7)),
                   ]),
-              if (customer != null && customer.id != 'walk-in') ...[
-                pw.SizedBox(height: 1),
-                _r('Customer:', customer.name, n(9), b(9)),
-              ],
-              pw.SizedBox(height: 1),
-              _r('Payment:', sale.paymentMethod, n(9), b(9)),
-              pw.SizedBox(height: 4),
-              pw.Divider(thickness: 1),
-              pw.SizedBox(height: 3),
-              pw.Row(children: [
-                pw.Expanded(flex: 5, child: pw.Text('Item', style: b(8))),
-                pw.SizedBox(
-                    width: 24,
-                    child: pw.Text('Qty',
-                        style: b(8), textAlign: pw.TextAlign.center)),
-                pw.SizedBox(
-                    width: 54,
-                    child: pw.Text('Amount',
-                        style: b(8), textAlign: pw.TextAlign.right)),
-              ]),
-              pw.SizedBox(height: 2),
-              pw.Divider(thickness: 0.5),
-              ...items.map((item) => pw.Padding(
-                    padding: const pw.EdgeInsets.symmetric(vertical: 2),
-                    child: pw.Row(children: [
-                      pw.Expanded(
-                          flex: 5,
-                          child: pw.Text(item.productName, style: n(9))),
-                      pw.SizedBox(
-                          width: 24,
-                          child: pw.Text('${item.quantity.abs()}',
-                              style: n(9), textAlign: pw.TextAlign.center)),
-                      pw.SizedBox(
-                          width: 54,
-                          child: pw.Text(item.subtotal.abs().toStringAsFixed(0),
-                              style: b(9), textAlign: pw.TextAlign.right)),
-                    ]),
-                  )),
-              pw.SizedBox(height: 4),
-              pw.Divider(thickness: 0.5),
-              pw.SizedBox(height: 3),
-              _r('Subtotal:', 'Rs ${sale.subtotal.abs().toStringAsFixed(0)}',
-                  n(9), b(9)),
-              if (sale.discountAmount > 0)
-                _r(
-                    'Discount (${sale.discountPct.toStringAsFixed(0)}%):',
-                    '- Rs ${sale.discountAmount.toStringAsFixed(0)}',
-                    n(9),
-                    b(9)),
-              if (sale.taxAmount > 0)
-                _r('GST (${sale.taxPct.toStringAsFixed(0)}%):',
-                    '+ Rs ${sale.taxAmount.toStringAsFixed(0)}', n(9), b(9)),
-              pw.SizedBox(height: 3),
-              pw.Divider(thickness: 1),
-              pw.SizedBox(height: 2),
+              if (customer != null && customer.id != 'walk-in')
+                _r('Customer:', customer.name, n(8), b(8)),
               pw.Row(
                   mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
                   children: [
-                    pw.Text('TOTAL', style: b(14)),
-                    pw.Text('Rs ${sale.total.abs().toStringAsFixed(0)}',
-                        style: b(14)),
+                    pw.Text('Pay: ${sale.paymentMethod}', style: n(7.5)),
+                    if (sale.userName.isNotEmpty)
+                      pw.Text('By: ${sale.userName}', style: n(7)),
                   ]),
-              pw.SizedBox(height: 2),
+              pw.Divider(thickness: 0.5, height: 4),
+              pw.Row(children: [
+                pw.Expanded(flex: 5, child: pw.Text('Item', style: b(7.5))),
+                pw.SizedBox(
+                    width: 22,
+                    child: pw.Text('Qty',
+                        style: b(7.5), textAlign: pw.TextAlign.center)),
+                pw.SizedBox(
+                    width: 50,
+                    child: pw.Text('Amount',
+                        style: b(7.5), textAlign: pw.TextAlign.right)),
+              ]),
+              pw.Divider(thickness: 0.3, height: 3),
+              ...items.map((item) => pw.Padding(
+                    padding: const pw.EdgeInsets.symmetric(vertical: 0.8),
+                    child: pw.Row(
+                        crossAxisAlignment: pw.CrossAxisAlignment.start,
+                        children: [
+                          pw.Expanded(
+                              flex: 5,
+                              child: pw.Text(item.productName, style: n(8))),
+                          pw.SizedBox(
+                              width: 22,
+                              child: pw.Text('${item.quantity.abs()}',
+                                  style: n(8), textAlign: pw.TextAlign.center)),
+                          pw.SizedBox(
+                              width: 50,
+                              child: pw.Text(
+                                  item.subtotal.abs().toStringAsFixed(0),
+                                  style: b(8),
+                                  textAlign: pw.TextAlign.right)),
+                        ]),
+                  )),
+              pw.Divider(thickness: 0.5, height: 4),
+              _r('Subtotal:', 'Rs ${sale.subtotal.abs().toStringAsFixed(0)}',
+                  n(8), b(8)),
+              if (sale.discountAmount > 0)
+                _r(
+                    // A Rs discount is only labelled with % when it is a
+                    // round percent of the bill.
+                    (sale.discountPct - sale.discountPct.round()).abs() < 0.01
+                        ? 'Discount (${sale.discountPct.round()}%):'
+                        : 'Discount:',
+                    '- Rs ${sale.discountAmount.toStringAsFixed(0)}',
+                    n(8),
+                    b(8)),
+              if (sale.taxAmount > 0)
+                _r('GST (${sale.taxPct.toStringAsFixed(0)}%):',
+                    '+ Rs ${sale.taxAmount.toStringAsFixed(0)}', n(8), b(8)),
+              pw.Divider(thickness: 0.8, height: 5),
+              pw.Row(
+                  mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                  children: [
+                    pw.Text('TOTAL', style: b(9.5)),
+                    pw.Text('Rs ${sale.total.abs().toStringAsFixed(0)}',
+                        style: b(9.5)),
+                  ]),
               if (sale.cashReceived > 0) ...[
                 _r('Cash Paid:', 'Rs ${sale.cashReceived.toStringAsFixed(0)}',
-                    n(9), b(9)),
+                    n(8), b(8)),
                 if (sale.change > 0)
-                  _r('Change:', 'Rs ${sale.change.toStringAsFixed(0)}', n(9),
-                      b(9)),
+                  _r('Change:', 'Rs ${sale.change.toStringAsFixed(0)}', n(8),
+                      b(8)),
               ],
-              pw.SizedBox(height: 8),
-              pw.Divider(thickness: 1),
-              pw.SizedBox(height: 6),
+              pw.Divider(thickness: 0.5, height: 6),
               pw.Text('Thank You for Shopping!',
-                  style: b(11), textAlign: pw.TextAlign.center),
-              pw.SizedBox(height: 2),
+                  style: b(8), textAlign: pw.TextAlign.center),
               pw.Text('Please visit us again.',
-                  style: n(9), textAlign: pw.TextAlign.center),
+                  style: n(7), textAlign: pw.TextAlign.center),
               if (s.phone.isNotEmpty)
                 pw.Text('Contact: ${s.phone}',
                     style: n(7), textAlign: pw.TextAlign.center),
-              pw.SizedBox(height: 6),
-              pw.Text('Software provided by Mellitron Tech',
-                  style: n(6), textAlign: pw.TextAlign.center),
-              pw.Text('+92 344 2324952',
-                  style: n(6), textAlign: pw.TextAlign.center),
-              pw.SizedBox(height: 8),
+              pw.SizedBox(height: 2),
               pw.Text('*** ${sale.invoiceNo} ***',
                   style: n(7), textAlign: pw.TextAlign.center),
+              pw.SizedBox(height: 3),
+              _footer(6),
             ]);
       },
     ));
     return doc;
   }
 
+  /// The shop logo (if one was chosen in Settings), centred, for the top of
+  /// a receipt. Returns nothing when there is no logo.
+  pw.Widget _logoWidget({double height = 38}) {
+    final bytes = StoreLogoService.instance.bytes;
+    if (bytes == null) return pw.SizedBox();
+    return pw.Padding(
+      padding: const pw.EdgeInsets.only(bottom: 2),
+      child: pw.Center(
+        child: pw.Image(pw.MemoryImage(bytes),
+            height: height, fit: pw.BoxFit.contain),
+      ),
+    );
+  }
+
+  /// Bottom of EVERY printed document (receipts and statements).
+  static const String _footerLine1 =
+      'Software provided by Mellitron Tech 03442324952';
+  static const String _footerLine2 = 'www.mellitrontech.com';
+
+  pw.Widget _footer(double size) {
+    final style = _regular != null
+        ? pw.TextStyle(font: _regular, fontSize: size)
+        : pw.TextStyle(fontSize: size);
+    return pw.Column(children: [
+      pw.Text(_footerLine1, style: style, textAlign: pw.TextAlign.center),
+      pw.Text(_footerLine2, style: style, textAlign: pw.TextAlign.center),
+    ]);
+  }
+
+  /// Saves a PDF in the Documents folder AND opens it, so the receipt can be
+  /// checked on screen without a printer.
+  Future<void> _saveAndOpen(List<int> bytes, String fileName) async {
+    if (Platform.isWindows || Platform.isMacOS || Platform.isLinux) {
+      final dir = await getApplicationDocumentsDirectory();
+      final file = File('${dir.path}/$fileName');
+      await file.writeAsBytes(bytes);
+      try {
+        if (Platform.isMacOS) {
+          await Process.run('open', [file.path]);
+        } else if (Platform.isWindows) {
+          await Process.run('cmd', ['/c', 'start', '', file.path]);
+        } else {
+          await Process.run('xdg-open', [file.path]);
+        }
+      } catch (_) {/* saved anyway */}
+      Get.snackbar('💾 PDF Saved', file.path,
+          backgroundColor: const Color(0xFF0D2E1F),
+          colorText: const Color(0xFF00C896),
+          duration: const Duration(seconds: 5),
+          snackPosition: SnackPosition.BOTTOM);
+    } else {
+      await Printing.sharePdf(bytes: Uint8List.fromList(bytes), filename: fileName);
+    }
+  }
+
+  /// File-name safe version of a customer name.
+  String _safe(String v) {
+    final t = v.replaceAll(RegExp(r'[^A-Za-z0-9._-]+'), '_');
+    return t.isEmpty ? 'customer' : t;
+  }
+
+  String _stamp() {
+    final n = DateTime.now();
+    String t(int v) => v.toString().padLeft(2, '0');
+    return '${n.year}${t(n.month)}${t(n.day)}-${t(n.hour)}${t(n.minute)}${t(n.second)}';
+  }
+
   pw.Widget _r(
           String label, String value, pw.TextStyle normal, pw.TextStyle bold) =>
       pw.Padding(
-        padding: const pw.EdgeInsets.symmetric(vertical: 1),
+        padding: const pw.EdgeInsets.symmetric(vertical: 0.5),
         child: pw.Row(
             mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
             children: [
@@ -353,16 +400,7 @@ class ReceiptService {
           payment: payment,
           remainingBalance: remainingBalance);
       final bytes = await doc.save();
-      final name = 'KataReceipt-${customer.name}.pdf';
-      if (Platform.isWindows || Platform.isMacOS || Platform.isLinux) {
-        final dir = await getApplicationDocumentsDirectory();
-        await File('${dir.path}/$name').writeAsBytes(bytes);
-        Get.snackbar('💾 Saved', 'Documents/$name',
-            backgroundColor: const Color(0xFF0D2E1F),
-            colorText: const Color(0xFF00C896));
-      } else {
-        await Printing.sharePdf(bytes: bytes, filename: name);
-      }
+      await _saveAndOpen(bytes, 'KataReceipt-${_safe(customer.name)}-${_stamp()}.pdf');
     } catch (e) {
       _err('Save failed', e.toString());
     }
@@ -411,16 +449,7 @@ class ReceiptService {
           transactions: transactions,
           filterLabel: filterLabel);
       final bytes = await doc.save();
-      final name = 'KataStatement-${customer.name}.pdf';
-      if (Platform.isWindows || Platform.isMacOS || Platform.isLinux) {
-        final dir = await getApplicationDocumentsDirectory();
-        await File('${dir.path}/$name').writeAsBytes(bytes);
-        Get.snackbar('💾 Saved', 'Documents/$name',
-            backgroundColor: const Color(0xFF0D2E1F),
-            colorText: const Color(0xFF00C896));
-      } else {
-        await Printing.sharePdf(bytes: bytes, filename: name);
-      }
+      await _saveAndOpen(bytes, 'KataStatement-${_safe(customer.name)}-${_stamp()}.pdf');
     } catch (e) {
       _err('Save failed', e.toString());
     }
@@ -433,7 +462,8 @@ class ReceiptService {
   }) async {
     final s = _settings;
     final doc = pw.Document();
-    const fmt = PdfPageFormat(226, double.infinity, marginAll: 10);
+    const fmt = PdfPageFormat(226, double.infinity,
+        marginLeft: 7, marginRight: 7, marginTop: 5, marginBottom: 5);
     doc.addPage(pw.Page(
         pageFormat: fmt,
         build: (pw.Context ctx) {
@@ -446,61 +476,59 @@ class ReceiptService {
           return pw.Column(
               crossAxisAlignment: pw.CrossAxisAlignment.center,
               children: [
+                if (StoreLogoService.instance.hasLogo) _logoWidget(),
                 pw.Text(s.businessName,
-                    style: b(14), textAlign: pw.TextAlign.center),
-                if (s.phone.isNotEmpty)
-                  pw.Text('Tel: ${s.phone}',
-                      style: n(7), textAlign: pw.TextAlign.center),
-                pw.SizedBox(height: 4),
-                pw.Divider(thickness: 1),
-                pw.SizedBox(height: 4),
+                    style: b(10.5), textAlign: pw.TextAlign.center),
+                if (s.address.isNotEmpty)
+                  pw.Text('Address: ${s.address}',
+                      style: n(6.5), textAlign: pw.TextAlign.center),
+                pw.Divider(thickness: 0.5, height: 5),
                 pw.Text('KATA PAYMENT RECEIPT',
-                    style: b(11), textAlign: pw.TextAlign.center),
-                pw.SizedBox(height: 6),
-                _r('Customer:', customer.name, n(9), b(9)),
-                _r('Phone:', customer.phone, n(9), b(9)),
-                _r('Date:', _fmtDate(payment.createdAt), n(9), b(9)),
-                _r('Time:', _fmtTime(payment.createdAt), n(9), b(9)),
-                _r('Method:', payment.paymentMethod, n(9), b(9)),
+                    style: b(9), textAlign: pw.TextAlign.center),
+                pw.SizedBox(height: 2),
+                _r('Customer:', customer.name, n(8), b(8)),
+                if (customer.phone.isNotEmpty)
+                  _r('Phone:', customer.phone, n(8), b(8)),
+                _r('Date:',
+                    '${_fmtDate(payment.createdAt)}, ${_fmtTime(payment.createdAt)}',
+                    n(8), b(8)),
+                _r('Method:', payment.paymentMethod, n(8), b(8)),
                 if (payment.note.isNotEmpty)
-                  _r('Note:', payment.note, n(9), b(9)),
-                pw.SizedBox(height: 6),
-                pw.Divider(thickness: 1),
-                pw.SizedBox(height: 4),
+                  _r('Note:', payment.note, n(8), b(8)),
+                pw.Divider(thickness: 0.8, height: 6),
                 pw.Row(
                     mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
                     children: [
-                      pw.Text('AMOUNT PAID', style: b(12)),
+                      pw.Text('AMOUNT PAID', style: b(9)),
                       pw.Text('Rs ${payment.amount.toStringAsFixed(0)}',
-                          style: b(14)),
+                          style: b(9.5)),
                     ]),
-                pw.SizedBox(height: 4),
+                pw.SizedBox(height: 3),
                 pw.Container(
-                  padding: const pw.EdgeInsets.all(8),
+                  padding:
+                      const pw.EdgeInsets.symmetric(horizontal: 6, vertical: 4),
                   decoration: pw.BoxDecoration(
                       border: pw.Border.all(width: 0.5),
                       borderRadius:
-                          const pw.BorderRadius.all(pw.Radius.circular(4))),
+                          const pw.BorderRadius.all(pw.Radius.circular(3))),
                   child: pw.Row(
                       mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
                       children: [
-                        pw.Text('Remaining Kata Balance:', style: n(9)),
+                        pw.Text('Remaining Kata Balance:', style: n(8)),
                         pw.Text('Rs ${remainingBalance.toStringAsFixed(0)}',
-                            style: b(10)),
+                            style: b(9)),
                       ]),
                 ),
-                pw.SizedBox(height: 8),
-                pw.Divider(thickness: 1),
-                pw.SizedBox(height: 6),
+                pw.Divider(thickness: 0.5, height: 7),
                 pw.Text('Thank You!',
-                    style: b(11), textAlign: pw.TextAlign.center),
+                    style: b(8), textAlign: pw.TextAlign.center),
                 pw.Text('Payment recorded successfully.',
-                    style: n(8), textAlign: pw.TextAlign.center),
-                pw.SizedBox(height: 8),
-                pw.Text(
-                    '${_fmtDate(payment.createdAt)} - ${payment.paymentMethod}',
-                    style: n(7),
-                    textAlign: pw.TextAlign.center),
+                    style: n(7), textAlign: pw.TextAlign.center),
+                if (s.phone.isNotEmpty)
+                  pw.Text('Contact: ${s.phone}',
+                      style: n(7), textAlign: pw.TextAlign.center),
+                pw.SizedBox(height: 3),
+                _footer(6),
               ]);
         }));
     return doc;
@@ -524,6 +552,10 @@ class ReceiptService {
     doc.addPage(pw.MultiPage(
         pageFormat: fmt,
         margin: const pw.EdgeInsets.all(28),
+        footer: (pw.Context ctx) => pw.Padding(
+              padding: const pw.EdgeInsets.only(top: 10),
+              child: _footer(8),
+            ),
         build: (pw.Context ctx) {
           pw.TextStyle n(double sz) => _regular != null
               ? pw.TextStyle(font: _regular, fontSize: sz)
@@ -539,6 +571,14 @@ class ReceiptService {
                   pw.Column(
                       crossAxisAlignment: pw.CrossAxisAlignment.start,
                       children: [
+                        if (StoreLogoService.instance.hasLogo)
+                          pw.Padding(
+                            padding: const pw.EdgeInsets.only(bottom: 4),
+                            child: pw.Image(
+                                pw.MemoryImage(StoreLogoService.instance.bytes!),
+                                height: 46,
+                                fit: pw.BoxFit.contain),
+                          ),
                         pw.Text(s.businessName, style: b(18)),
                         if (s.phone.isNotEmpty) pw.Text(s.phone, style: n(10)),
                         if (s.address.isNotEmpty)

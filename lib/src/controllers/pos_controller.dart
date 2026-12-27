@@ -35,6 +35,16 @@ class CartItem {
   String get qtyWithUnit => '$qtyLabel ${product.unit}';
 }
 
+// ─── Panel filter chips ───────────────────────────────────────────────────────
+
+/// One chip above the product panel. [key] is 'scan', 'all', 'sold' or
+/// 'cat:<categoryId>'.
+class PosFilter {
+  final String key;
+  final String label;
+  const PosFilter(this.key, this.label);
+}
+
 // ─── Checkout type ────────────────────────────────────────────────────────────
 
 enum CheckoutType { cash, online, kata }
@@ -46,21 +56,48 @@ class PosController extends GetxController {
   StreamSubscription<String>? _stockSub;
 
   // ── Data ─────────────────────────────────────────────────────────────────
-  final allProducts = <ProductModel>[].obs;
   final allCategories = <CategoryModel>[].obs;
   final customers = <CustomerModel>[].obs;
   final isLoading = false.obs;
 
   // ── Cart ─────────────────────────────────────────────────────────────────
   final cart = <CartItem>[].obs;
-  final selectedCategory = 'All'.obs;
   final searchQuery = ''.obs;
   final selectedCustomer = Rxn<CustomerModel>();
+
+  /// Bill discount. It is a percent, or a fixed Rs amount when
+  /// [discountIsAmount] is true.
   final globalDiscount = 0.0.obs;
+  final discountIsAmount = false.obs;
   final taxEnabled = false.obs;
   final taxRate = 17.0.obs;
   final heldOrders = <List<CartItem>>[].obs;
   final lastInvoiceNo = ''.obs;
+
+  // ── Product panel ────────────────────────────────────────────────────────
+  // The panel starts EMPTY and only ever holds one page of products, so the
+  // POS opens instantly however many products the shop has. By default it
+  // shows what the scanner has added; the chips load from the database only
+  // when tapped.
+  static const _pageSize = 60;
+
+  /// 'scan' | 'all' | 'sold' | 'cat:<categoryId>'
+  final panelFilter = 'scan'.obs;
+
+  /// Products added by the scanner in this sale, newest first.
+  final scanned = <ProductModel>[].obs;
+
+  /// Result of the current database filter / search (not used in scan view).
+  final panelProducts = <ProductModel>[].obs;
+  final panelLoading = false.obs;
+  final panelHasMore = false.obs;
+
+  int _loadSeq = 0; // drops answers that arrive after a newer request
+  bool _loadingMore = false;
+  bool _weightFromScan = false;
+  Timer? _searchTimer;
+  Timer? _refreshTimer;
+  Timer? _customerTimer;
 
   // ── Customers ─────────────────────────────────────────────────────────────
   final customerSearch = ''.obs;
@@ -68,6 +105,13 @@ class PosController extends GetxController {
   // ── Checkout state ────────────────────────────────────────────────────────
   final showPaymentModal = false.obs;
   final showCustomerModal = false.obs;
+
+  /// Inside the customer popup: showing the "add customer" form.
+  final addingCustomer = false.obs;
+  final searchFocus = FocusNode(); // the product search box
+  final newCustName = TextEditingController();
+  final newCustPhone = TextEditingController();
+  final newCustAddress = TextEditingController();
   final showReceiptModal = false.obs;
   final showNumpad = false.obs;
   final checkoutType = CheckoutType.cash.obs;
@@ -99,13 +143,25 @@ class PosController extends GetxController {
     super.onInit();
     loadData();
     _stockSub = _db.onDataChange.listen((table) {
-      if (table == 'products' || table == 'sales') refreshProducts();
+      if (table == 'products' || table == 'sales') _scheduleRefresh();
+      if (table == 'customers') _scheduleCustomerReload();
+    });
+    // closing the popup always leaves the add form
+    ever(showCustomerModal, (open) {
+      if (open != true) addingCustomer.value = false;
     });
   }
 
   @override
   void onClose() {
     _stockSub?.cancel();
+    _customerTimer?.cancel();
+    searchFocus.dispose();
+    newCustName.dispose();
+    newCustPhone.dispose();
+    newCustAddress.dispose();
+    _searchTimer?.cancel();
+    _refreshTimer?.cancel();
     searchController.dispose();
     customerSearchController.dispose();
     super.onClose();
@@ -116,50 +172,252 @@ class PosController extends GetxController {
   Future<void> loadData() async {
     isLoading.value = true;
     try {
-      final prods = await _db.getProducts(activeOnly: true);
+      // Products are NOT loaded here — see the product panel above.
       final cats = await _db.getCategories();
-      final custs = await _db.getCustomers(activeOnly: true);
-      allProducts.assignAll(prods);
       allCategories.assignAll(cats);
-      final walkIn = custs.firstWhereOrNull((c) => c.id == _walkInId) ??
-          CustomerModel(
-              id: _walkInId,
-              name: 'Walk-in Customer',
-              phone: '—',
-              isActive: true,
-              joinedDate: DateTime.now(),
-              createdAt: DateTime.now(),
-              updatedAt: DateTime.now());
-      customers.assignAll([walkIn, ...custs.where((c) => c.id != _walkInId)]);
+      await _loadCustomers();
     } finally {
       isLoading.value = false;
     }
   }
 
-  Future<void> refreshProducts() async {
-    final prods = await _db.getProducts(activeOnly: true);
-    allProducts.assignAll(prods);
+  Future<void> _loadCustomers() async {
+    final custs = await _db.getCustomers(activeOnly: true);
+    final walkIn = custs.firstWhereOrNull((c) => c.id == _walkInId) ??
+        CustomerModel(
+            id: _walkInId,
+            name: 'Walk-in Customer',
+            phone: '—',
+            isActive: true,
+            joinedDate: DateTime.now(),
+            createdAt: DateTime.now(),
+            updatedAt: DateTime.now());
+    customers.assignAll([walkIn, ...custs.where((c) => c.id != _walkInId)]);
+    // keep the chosen customer's numbers (kata balance ...) up to date
+    final sel = selectedCustomer.value;
+    if (sel != null) {
+      final fresh = customers.firstWhereOrNull((c) => c.id == sel.id);
+      if (fresh != null) selectedCustomer.value = fresh;
+    }
   }
 
-  // ── Derived lists ─────────────────────────────────────────────────────────
-
-  List<String> get categories => ['All', ...allCategories.map((c) => c.name)];
-
-  List<ProductModel> get filteredProducts {
-    var list = allProducts.toList();
-    if (selectedCategory.value != 'All') {
-      final catId = allCategories
-          .firstWhereOrNull((c) => c.name == selectedCategory.value)
-          ?.id;
-      if (catId != null)
-        list = list.where((p) => p.categoryId == catId).toList();
-    }
-    if (searchQuery.value.isNotEmpty) {
-      final q = searchQuery.value.toLowerCase();
-      list = list.where((p) => p.name.toLowerCase().contains(q)).toList();
-    }
-    return list;
+  void _scheduleCustomerReload() {
+    _customerTimer?.cancel();
+    _customerTimer = Timer(const Duration(milliseconds: 150), () async {
+      try {
+        await _loadCustomers();
+      } catch (_) {}
+    });
   }
+
+  /// Picks a customer from the popup (also continues a Kata checkout).
+  void selectCustomer(CustomerModel c) {
+    selectedCustomer.value = c;
+    showCustomerModal.value = false;
+    customerSearch.value = '';
+    customerSearchController.clear();
+    if (checkoutType.value == CheckoutType.kata) {
+      kataAmount.value = total;
+      showPaymentModal.value = true;
+    }
+  }
+
+  /// Opens the add form inside the popup; what was typed in the search box
+  /// is used as the name (or the phone, when it is only digits).
+  void startAddCustomer() {
+    final q = customerSearch.value.trim();
+    final digits = RegExp(r'^[0-9+\- ]+$').hasMatch(q);
+    newCustName.text = digits ? '' : q;
+    newCustPhone.text = digits ? q : '';
+    newCustAddress.clear();
+    addingCustomer.value = true;
+  }
+
+  /// Saves the new customer, shows it in every customer list at once and
+  /// selects it for this sale.
+  Future<void> saveNewCustomer() async {
+    final name = newCustName.text.trim();
+    if (name.isEmpty) {
+      Get.snackbar('Required', 'Customer name cannot be empty',
+          backgroundColor: const Color(0xFF2A1A1A),
+          colorText: const Color(0xFFFF4D6A),
+          duration: const Duration(seconds: 2));
+      return;
+    }
+    final now = DateTime.now();
+    final c = CustomerModel(
+        id: newId(),
+        name: name,
+        phone: newCustPhone.text.trim(),
+        address: newCustAddress.text.trim(),
+        joinedDate: now,
+        createdAt: now,
+        updatedAt: now);
+    await _db.saveCustomer(c); // announces the change to every screen / PC
+    if (!customers.any((x) => x.id == c.id)) customers.add(c);
+    addingCustomer.value = false;
+    selectCustomer(c);
+    Get.snackbar('✅ Customer added', '"${c.name}" selected for this sale',
+        backgroundColor: const Color(0xFF0D2E1F),
+        colorText: const Color(0xFF00C896),
+        duration: const Duration(seconds: 2));
+  }
+
+  /// Called by other screens after they changed products.
+  Future<void> refreshProducts() => _refreshVisible();
+
+  // ── Product panel logic ───────────────────────────────────────────────────
+
+  /// The chips: Scanned, All, Sold Today, then one per category.
+  List<PosFilter> get filters => [
+        const PosFilter('scan', 'Scanned'),
+        const PosFilter('all', 'All'),
+        const PosFilter('sold', 'Sold Today'),
+        ...allCategories.map((c) => PosFilter('cat:${c.id}', c.name)),
+      ];
+
+  /// Scanner view = the scanned cards; anything else comes from the database.
+  bool get isScanView =>
+      panelFilter.value == 'scan' && searchQuery.value.trim().isEmpty;
+
+  /// What the panel draws right now.
+  List<ProductModel> get shownProducts =>
+      isScanView ? scanned.toList() : panelProducts.toList();
+
+  void setFilter(String key) {
+    panelFilter.value = key;
+    searchController.clear();
+    searchQuery.value = '';
+    reloadPanel();
+  }
+
+  /// Typing in the search box: wait for a short pause, then ask the database.
+  void onSearchChanged(String v) {
+    searchQuery.value = v;
+    _searchTimer?.cancel();
+    _searchTimer = Timer(const Duration(milliseconds: 200), reloadPanel);
+  }
+
+  void clearSearch() {
+    searchController.clear();
+    searchQuery.value = '';
+    _searchTimer?.cancel();
+    reloadPanel();
+  }
+
+  Future<List<ProductModel>> _query(int offset, int limit) {
+    final f = panelFilter.value;
+    String? catId;
+    DateTime? from, to;
+    if (f.startsWith('cat:')) catId = f.substring(4);
+    if (f == 'sold') {
+      final now = DateTime.now();
+      from = startOfDay(now);
+      to = endOfDay(now);
+    }
+    return _db.getProductsPage(
+        categoryId: catId,
+        query: searchQuery.value,
+        soldFrom: from,
+        soldTo: to,
+        limit: limit,
+        offset: offset);
+  }
+
+  /// Loads the first page for the current chip / search. With [keepCount]
+  /// it re-reads as many rows as are already on screen (used to refresh
+  /// stock numbers without jumping back to the top).
+  Future<void> reloadPanel({bool keepCount = false}) async {
+    final seq = ++_loadSeq;
+    if (isScanView) {
+      panelLoading.value = false;
+      panelHasMore.value = false;
+      return;
+    }
+    final want = keepCount && panelProducts.length > _pageSize
+        ? panelProducts.length
+        : _pageSize;
+    panelLoading.value = true;
+    try {
+      final rows = await _query(0, want);
+      if (seq != _loadSeq) return;
+      panelProducts.assignAll(rows);
+      panelHasMore.value = rows.length >= want;
+    } catch (e) {
+      if (seq == _loadSeq) {
+        panelProducts.clear();
+        panelHasMore.value = false;
+      }
+    } finally {
+      if (seq == _loadSeq) panelLoading.value = false;
+    }
+  }
+
+  /// Next page, called when the grid is scrolled near its end.
+  Future<void> loadMore() async {
+    if (isScanView ||
+        panelLoading.value ||
+        _loadingMore ||
+        !panelHasMore.value) {
+      return;
+    }
+    _loadingMore = true;
+    final seq = _loadSeq;
+    try {
+      final rows = await _query(panelProducts.length, _pageSize);
+      if (seq != _loadSeq) return;
+      panelProducts.addAll(rows);
+      panelHasMore.value = rows.length >= _pageSize;
+    } catch (_) {
+      panelHasMore.value = false;
+    } finally {
+      _loadingMore = false;
+    }
+  }
+
+  void _scheduleRefresh() {
+    _refreshTimer?.cancel();
+    _refreshTimer = Timer(const Duration(milliseconds: 300), _refreshVisible);
+  }
+
+  /// Fresh stock numbers for the cards on screen (nothing else is loaded).
+  Future<void> _refreshVisible() async {
+    try {
+      if (scanned.isNotEmpty) {
+        final fresh = await _db.getProductsByIds(scanned.map((p) => p.id).toList());
+        final byId = {for (final p in fresh) p.id: p};
+        for (var i = 0; i < scanned.length; i++) {
+          final f = byId[scanned[i].id];
+          if (f != null) scanned[i] = f;
+        }
+        scanned.refresh();
+      }
+      if (!isScanView) await reloadPanel(keepCount: true);
+    } catch (_) {}
+  }
+
+  void _pushScanned(ProductModel p) {
+    scanned.removeWhere((x) => x.id == p.id);
+    scanned.insert(0, p);
+  }
+
+  /// A scanned product appears (or moves to the top) in the panel.
+  void _showScanned(ProductModel p) {
+    _pushScanned(p);
+    if (!isScanView) {
+      panelFilter.value = 'scan';
+      searchController.clear();
+      searchQuery.value = '';
+      _searchTimer?.cancel();
+      reloadPanel();
+    }
+  }
+
+  // ── Price code (cost price in code) ───────────────────────────────────────
+
+  /// What the goods in the cart cost the shop.
+  double get cartCost =>
+      cart.fold(0.0, (s, i) => s + i.product.costPrice * i.quantity);
 
   List<CustomerModel> get filteredCustomers {
     if (customerSearch.value.isEmpty) return customers.toList();
@@ -172,7 +430,30 @@ class PosController extends GetxController {
   // ── Totals ────────────────────────────────────────────────────────────────
 
   double get subtotal => cart.fold(0, (s, i) => s + i.subtotal);
-  double get discountAmount => subtotal * globalDiscount.value / 100;
+  /// Rs taken off the bill. Never more than the bill itself.
+  double get discountAmount {
+    final sub = subtotal;
+    if (sub <= 0 || globalDiscount.value <= 0) return 0;
+    final raw = discountIsAmount.value
+        ? globalDiscount.value
+        : sub * globalDiscount.value / 100;
+    return raw.clamp(0.0, sub).toDouble();
+  }
+
+  /// The discount as a percent of the bill. This is what is saved with the
+  /// sale, so returns and profit keep working for Rs discounts too.
+  double get discountPctEffective {
+    final sub = subtotal;
+    return sub <= 0 ? 0 : discountAmount / sub * 100;
+  }
+
+  void setDiscountMode({required bool amount}) {
+    if (discountIsAmount.value == amount) return;
+    discountIsAmount.value = amount;
+    globalDiscount.value = 0;
+    numpadValue.value = '';
+  }
+
   double get afterDiscount => subtotal - discountAmount;
   double get taxAmount =>
       taxEnabled.value ? afterDiscount * taxRate.value / 100 : 0;
@@ -210,6 +491,7 @@ class PosController extends GetxController {
     showWeightModal.value = false;
     weightProduct.value = null;
     weightInput.value = '';
+    _weightFromScan = false;
   }
 
   /// Live preview inside the weight modal
@@ -238,7 +520,8 @@ class PosController extends GetxController {
           duration: const Duration(seconds: 2));
       return;
     }
-    addToCart(p, qty: qty, replace: true);
+    final added = addToCart(p, qty: qty, replace: true);
+    if (added && _weightFromScan) _showScanned(p);
     closeWeightModal();
   }
 
@@ -246,7 +529,8 @@ class PosController extends GetxController {
 
   /// [qty] defaults to 1 for piece items. For weighted items the weight
   /// modal passes the exact amount. [replace] overwrites instead of adding.
-  void addToCart(ProductModel product, {double qty = 1, bool replace = false}) {
+  /// Returns true when the item went into the cart.
+  bool addToCart(ProductModel product, {double qty = 1, bool replace = false}) {
     // ── ADDED: block expired products ─────────────────────────────────────
     if (product.isExpired) {
       Get.snackbar(
@@ -256,7 +540,7 @@ class PosController extends GetxController {
         colorText: const Color(0xFFFF4D6A),
         duration: const Duration(seconds: 2),
       );
-      return;
+      return false;
     }
 
     final existing = cart.firstWhereOrNull((i) => i.product.id == product.id);
@@ -271,7 +555,7 @@ class PosController extends GetxController {
         colorText: const Color(0xFFFF4D6A),
         duration: const Duration(seconds: 2),
       );
-      return;
+      return false;
     }
 
     if (existing != null) {
@@ -280,10 +564,17 @@ class PosController extends GetxController {
     } else {
       cart.add(CartItem(product: product, quantity: qty));
     }
+    // Everything in the cart is also a card in the Scanned view, whether it
+    // came from the scanner or from a tap on All / a category.
+    _pushScanned(product);
+    return true;
   }
 
-  void removeFromCart(String productId) =>
-      cart.removeWhere((i) => i.product.id == productId);
+  void removeFromCart(String productId) {
+    cart.removeWhere((i) => i.product.id == productId);
+    // A scanned card leaves the panel together with its cart line.
+    scanned.removeWhere((p) => p.id == productId);
+  }
 
   /// ← NEW: set an exact quantity (used by the weight modal + qty numpad)
   void setQty(String productId, double qty) {
@@ -351,6 +642,7 @@ class PosController extends GetxController {
 
   void clearCart() {
     cart.clear();
+    scanned.clear();
     selectedCustomer.value = null;
     globalDiscount.value = 0;
     cashReceived.value = 0;
@@ -374,6 +666,8 @@ class PosController extends GetxController {
     if (cart.isNotEmpty) holdOrder();
     cart.assignAll(heldOrders[index]);
     heldOrders.removeAt(index);
+    // Show the recalled items as cards again (newest first).
+    scanned.assignAll(cart.map((c) => c.product).toList().reversed);
   }
 
   // ── Checkout entry ────────────────────────────────────────────────────────
@@ -451,7 +745,7 @@ class PosController extends GetxController {
       return;
     }
     try {
-      final invoiceNo = await _db.nextInvoiceNumber();
+      final invoiceNo0 = await _db.nextInvoiceNumber();
       final saleId = newId();
       final now = DateTime.now();
       String method;
@@ -467,12 +761,12 @@ class PosController extends GetxController {
           break;
       }
 
-      final sale = SaleModel(
+      final sale0 = SaleModel(
         id: saleId,
-        invoiceNo: invoiceNo,
+        invoiceNo: invoiceNo0,
         customerId: selectedCustomer.value?.id,
         subtotal: subtotal,
-        discountPct: globalDiscount.value,
+        discountPct: discountPctEffective,
         discountAmount: discountAmount,
         taxPct: taxEnabled.value ? taxRate.value : 0,
         taxAmount: taxAmount,
@@ -501,8 +795,12 @@ class PosController extends GetxController {
               ))
           .toList();
 
-      await _db.completeSale(
-          sale: sale, items: items, customerId: selectedCustomer.value?.id);
+      // With several PCs two sales can pick the same number; the database
+      // then gives this one a fresh number and tells us which.
+      final savedNo = await _db.completeSale(
+          sale: sale0, items: items, customerId: selectedCustomer.value?.id);
+      final sale = savedNo == sale0.invoiceNo ? sale0 : sale0.withInvoiceNo(savedNo);
+      final invoiceNo = savedNo;
 
       // ── FIXED: no more double kata entry ──────────────────────────────
       // SaleDao.completeSale already adds the kata balance + kata record
@@ -520,16 +818,7 @@ class PosController extends GetxController {
         );
       }
 
-      for (final ci in cart) {
-        final idx = allProducts.indexWhere((p) => p.id == ci.product.id);
-        if (idx != -1) {
-          allProducts[idx] = allProducts[idx].copyWith(
-              // ← CHANGED: 0.0 / 99999.0 so clamp returns double not num
-              stock:
-                  (allProducts[idx].stock - ci.quantity).clamp(0.0, 99999.0));
-        }
-      }
-      allProducts.refresh();
+      _scheduleRefresh(); // cards on screen show the new stock
 
       lastInvoiceNo.value = invoiceNo;
       lastSale.value = sale;
@@ -564,23 +853,23 @@ class PosController extends GetxController {
   }
 
   Future<void> _addByBarcode(String barcode) async {
-    ProductModel? found =
-        allProducts.firstWhereOrNull((p) => p.barcode == barcode);
-    found ??= await _db
-        .searchProducts(barcode)
-        .then((l) => l.firstWhereOrNull((p) => p.barcode == barcode));
+    // One indexed lookup in the database — fast with any number of products.
+    final found = await _db.findProductForScan(barcode);
 
     if (found != null) {
-      // ← CHANGED: weighted item scanned → ask for the weight
+      // Weighted item scanned → ask for the weight first.
       if (found.isWeighted) {
+        _weightFromScan = true;
         openWeightModal(found);
         return;
       }
-      addToCart(found);
-      Get.snackbar('📦 Scanned', '${found.name} added to cart',
-          backgroundColor: const Color(0xFF0D2E1F),
-          colorText: const Color(0xFF00C896),
-          duration: const Duration(seconds: 1));
+      if (addToCart(found)) {
+        _showScanned(found);
+        Get.snackbar('📦 Scanned', '${found.name} added to cart',
+            backgroundColor: const Color(0xFF0D2E1F),
+            colorText: const Color(0xFF00C896),
+            duration: const Duration(seconds: 1));
+      }
     } else {
       Get.snackbar('❌ Not Found', 'No product for barcode: $barcode',
           backgroundColor: const Color(0xFF2A1A1A),
@@ -603,8 +892,12 @@ class PosController extends GetxController {
     }
     final val = double.tryParse(numpadValue.value) ?? 0;
     if (numpadTarget.value == 'cash') cashReceived.value = val;
-    if (numpadTarget.value == 'discount')
-      globalDiscount.value = val.clamp(0, 100);
+    if (numpadTarget.value == 'discount') {
+      final cap = discountIsAmount.value ? subtotal : 100.0;
+      globalDiscount.value = val.clamp(0.0, cap).toDouble();
+      // typed more than allowed → show the allowed number
+      if (val > cap) numpadValue.value = fmtQty(cap);
+    }
     if (numpadTarget.value == 'kata') kataAmount.value = val.clamp(0, total);
     if (numpadTarget.value == 'tax') taxRate.value = val.clamp(0, 50);
     // ── ADDED: price override via numpad ──────────────────────────────────
@@ -629,7 +922,7 @@ class PosController extends GetxController {
     numpadTarget.value = target;
     // ← CHANGED: qty targets keep decimals, money targets stay whole
     numpadValue.value = currentVal > 0
-        ? (target.startsWith('qty_')
+        ? (target.startsWith('qty_') || target == 'discount'
             ? fmtQty(currentVal)
             : currentVal.toStringAsFixed(0))
         : '';

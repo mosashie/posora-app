@@ -2,6 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:posora/db/database_services.dart';
 import 'package:posora/src/models/app_models.dart';
+import 'package:posora/src/services/store_logo_service.dart';
+import 'package:posora/src/services/price_code_service.dart';
+import 'package:posora/src/services/backup_service.dart';
 import 'package:posora/src/store/store_profile.dart';
 import 'package:posora/utils/utils.dart';
 
@@ -136,6 +139,10 @@ class SettingsController extends GetxController {
     storeType.value = s.storeType;
     setupDone.value = s.setupDone;
     settingsLoaded.value = true;
+    // Shop logo for receipts (never blocks start-up).
+    StoreLogoService.instance.load();
+    PriceCodeService.instance.load();
+    BackupService.instance.startAuto();
 
     // Sync text controllers
     businessNameCtrl.text = s.businessName;

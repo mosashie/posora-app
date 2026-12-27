@@ -83,7 +83,8 @@ class CustomerController extends GetxController {
 
   Future<void> addCustomer(CustomerModel c) async {
     await _db.saveCustomer(c);
-    customers.add(c);
+    // the reload triggered by the save may already have added it
+    if (!customers.any((x) => x.id == c.id)) customers.add(c);
     _snack('✅ Added', '"${c.name}" added', const Color(0xFF0D2E1F),
         const Color(0xFF00C896));
   }

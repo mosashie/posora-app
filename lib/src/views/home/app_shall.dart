@@ -28,6 +28,7 @@ import 'package:posora/src/views/sales/sales_screen.dart';
 import 'package:posora/src/views/settings/pin_lock_screen.dart';
 import 'package:posora/src/views/settings/settings_screen.dart';
 import 'package:posora/src/views/supplier/supplier_screen.dart';
+import 'package:posora/src/views/lan/lan_status.dart';
 import 'package:posora/src/views/users/user_management_screen.dart';
 
 import 'package:posora/src/views/widget/app_side_bar.dart';
@@ -81,10 +82,17 @@ class AppShell extends StatelessWidget {
 
       return Scaffold(
         backgroundColor: Colors.transparent,
-        body: Row(
+        body: Column(
           children: [
-            AppSidebar(),
-            Expanded(child: _screenFor(ctrl.selectedNavIndex.value)),
+            const LanOfflineBanner(),
+            Expanded(
+              child: Row(
+                children: [
+                  AppSidebar(),
+                  Expanded(child: _screenFor(ctrl.selectedNavIndex.value)),
+                ],
+              ),
+            ),
           ],
         ),
       );

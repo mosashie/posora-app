@@ -13,6 +13,7 @@ import 'package:get/get.dart';
 import 'package:posora/src/controllers/settings_controller.dart';
 import 'package:posora/src/store/store_profile.dart';
 import 'package:posora/src/theme/ai_app_theme.dart';
+import 'package:posora/src/views/lan/lan_connect_form.dart';
 
 class SetupWizardScreen extends StatefulWidget {
   const SetupWizardScreen({super.key});
@@ -221,6 +222,16 @@ class _SetupWizardScreenState extends State<SetupWizardScreen> {
                 const SizedBox(height: 28),
                 if (_step == 0) _detailsStep() else _typeStep(),
                 const SizedBox(height: 16),
+                if (_step == 0)
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: TextButton.icon(
+                      onPressed: () => showLanConnectDialog(context),
+                      icon: const Icon(Icons.lan_rounded, size: 16),
+                      label: const Text(
+                          'This is an extra PC — connect it to the shop\'s main PC'),
+                    ),
+                  ),
                 if (_error != null) ...[
                   Text(_error!,
                       style: const TextStyle(

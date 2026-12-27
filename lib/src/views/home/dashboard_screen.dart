@@ -209,7 +209,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                         AppColors.green, Icons.trending_up_rounded),
                     _kpi(
                         'Monthly Revenue',
-                        'Rs ${_fmt(ctrl.monthlyExpenses.value)}',
+                        'Rs ${_fmt(ctrl.monthlyRevenue.value)}',
                         AppColors.primary,
                         Icons.account_balance_rounded),
                     _kpi('Today Profit', 'Rs ${_fmt(ctrl.todayProfit.value)}',

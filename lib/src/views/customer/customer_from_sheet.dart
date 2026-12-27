@@ -17,11 +17,17 @@ class _CustomerFormSheetState extends State<CustomerFormSheet> {
 
   late final TextEditingController _nameCtrl;
   late final TextEditingController _phoneCtrl;
-  late final TextEditingController _emailCtrl;
   late final TextEditingController _addressCtrl;
   late final TextEditingController _notesCtrl;
   late final TextEditingController _kataCtrl;
   bool _isActive = true;
+
+  // Enter moves to the next box; Enter in the last one saves.
+  final _nameF = FocusNode();
+  final _phoneF = FocusNode();
+  final _kataF = FocusNode();
+  final _addrF = FocusNode();
+  final _notesF = FocusNode();
 
   bool get _isEditing => widget.customer != null;
 
@@ -31,7 +37,6 @@ class _CustomerFormSheetState extends State<CustomerFormSheet> {
     final c = widget.customer;
     _nameCtrl = TextEditingController(text: c?.name ?? '');
     _phoneCtrl = TextEditingController(text: c?.phone ?? '');
-    _emailCtrl = TextEditingController(text: "emaol" ?? '');
     _addressCtrl = TextEditingController(text: c?.address ?? '');
     _notesCtrl = TextEditingController(text: c?.notes ?? '');
     _kataCtrl = TextEditingController(
@@ -45,7 +50,11 @@ class _CustomerFormSheetState extends State<CustomerFormSheet> {
   void dispose() {
     _nameCtrl.dispose();
     _phoneCtrl.dispose();
-    _emailCtrl.dispose();
+    _nameF.dispose();
+    _phoneF.dispose();
+    _kataF.dispose();
+    _addrF.dispose();
+    _notesF.dispose();
     _addressCtrl.dispose();
     _notesCtrl.dispose();
     _kataCtrl.dispose();
@@ -58,17 +67,10 @@ class _CustomerFormSheetState extends State<CustomerFormSheet> {
           backgroundColor: C.card, colorText: AppColors.red);
       return;
     }
-    if (_phoneCtrl.text.trim().isEmpty) {
-      Get.snackbar('Required', 'Phone cannot be empty',
-          backgroundColor: C.card, colorText: AppColors.red);
-      return;
-    }
-
     final updated = Customer(
       id: _isEditing ? widget.customer!.id : ctrl.generateId(),
       name: _nameCtrl.text.trim(),
       phone: _phoneCtrl.text.trim(),
-      //email:        _emailCtrl.text.trim(),
       address: _addressCtrl.text.trim(),
       notes: _notesCtrl.text.trim(),
       kataBalance: double.tryParse(_kataCtrl.text) ?? 0,
@@ -161,42 +163,52 @@ class _CustomerFormSheetState extends State<CustomerFormSheet> {
                   Row(children: [
                     Expanded(
                         child: _field('Full Name *', _nameCtrl,
-                            hint: 'e.g. Ali Hassan')),
+                            hint: 'e.g. Ali Hassan',
+                            focus: _nameF,
+                            autofocus: !_isEditing,
+                            onSubmit: (_) => _phoneF.requestFocus())),
                     const SizedBox(width: 12),
                     Expanded(
-                        child: _field('Phone *', _phoneCtrl,
+                        child: _field('Phone (optional)', _phoneCtrl,
                             hint: '03XX-XXXXXXX',
-                            keyboardType: TextInputType.phone)),
+                            focus: _phoneF,
+                            keyboardType: TextInputType.phone,
+                            onSubmit: (_) => _kataF.requestFocus())),
                   ]),
                   const SizedBox(height: 14),
 
-                  // Email + Kata balance
+                  // Kata balance
                   Row(children: [
-                    Expanded(
-                        child: _field('Email', _emailCtrl,
-                            hint: 'optional',
-                            keyboardType: TextInputType.emailAddress)),
-                    const SizedBox(width: 12),
                     Expanded(
                         child: _field('Opening Kata Balance (Rs)', _kataCtrl,
                             hint: '0',
+                            focus: _kataF,
                             keyboardType: const TextInputType.numberWithOptions(
                                 decimal: true),
                             inputFormatters: [
-                          FilteringTextInputFormatter.allow(RegExp(r'[\d.]'))
-                        ])),
+                              FilteringTextInputFormatter.allow(RegExp(r'[\d.]'))
+                            ],
+                            onSubmit: (_) => _addrF.requestFocus())),
+                    const SizedBox(width: 12),
+                    const Expanded(child: SizedBox.shrink()),
                   ]),
                   const SizedBox(height: 14),
 
                   // Address
-                  _field('Address', _addressCtrl,
-                      hint: 'Street, Area, City', maxLines: 2),
+                  _field('Address (optional)', _addressCtrl,
+                      hint: 'Street, Area, City',
+                      maxLines: 2,
+                      focus: _addrF,
+                      onSubmit: (_) => _notesF.requestFocus()),
                   const SizedBox(height: 14),
 
                   // Notes
-                  _field('Notes', _notesCtrl,
+                  _field('Notes (optional)', _notesCtrl,
                       hint: 'Internal notes about this customer...',
-                      maxLines: 2),
+                      maxLines: 2,
+                      focus: _notesF,
+                      action: TextInputAction.done,
+                      onSubmit: (_) => _save()),
                   const SizedBox(height: 14),
 
                   // Active toggle
@@ -314,6 +326,10 @@ class _CustomerFormSheetState extends State<CustomerFormSheet> {
     TextInputType keyboardType = TextInputType.text,
     List<TextInputFormatter>? inputFormatters,
     int maxLines = 1,
+    required FocusNode focus,
+    bool autofocus = false,
+    TextInputAction action = TextInputAction.next,
+    required void Function(String) onSubmit,
   }) =>
       Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -326,7 +342,11 @@ class _CustomerFormSheetState extends State<CustomerFormSheet> {
           const SizedBox(height: 6),
           TextField(
             controller: controller,
+            focusNode: focus,
+            autofocus: autofocus,
             keyboardType: keyboardType,
+            textInputAction: action,
+            onSubmitted: onSubmit,
             inputFormatters: inputFormatters,
             maxLines: maxLines,
             style: TextStyle(color: C.text, fontSize: 13),

@@ -65,8 +65,15 @@ class ParsedKey {
 }
 
 class LicenseKeyAlgo {
-  // ⚠️ Change before shipping, then NEVER change again.
-  static const _secret = 'MellitronTech-Posora-2026-CHANGE-THIS-SECRET';
+  // The real secret is NOT in the code. It comes from the build:
+  //   flutter build windows --dart-define=POSORA_SECRET=<your secret>
+  //   dart run -DPOSORA_SECRET=<your secret> tool/keygen.dart 3m K7M2P-9QX4D
+  // (GitHub passes it from the repository secret POSORA_SECRET.)
+  // Without it the placeholder below is used — fine for testing on your Mac,
+  // but keys made that way will NOT work in the shop's installed app.
+  // Choose the secret once, then NEVER change it.
+  static const _secret = String.fromEnvironment('POSORA_SECRET',
+      defaultValue: 'MellitronTech-Posora-2026-CHANGE-THIS-SECRET');
 
   // ── Store ID helpers ────────────────────────────────────────────────────
   // Alphabet without 0/O/1/I/L so it is easy to read out over the phone.

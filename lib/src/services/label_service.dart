@@ -10,6 +10,7 @@
 // count.
 
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:barcode/barcode.dart';
@@ -120,75 +121,95 @@ class LabelService {
     final priceText = 'Rs ${it.price.toStringAsFixed(0)}'
         '${it.unit != 'pcs' ? ' / ${it.unit}' : ''}';
 
-    final barcodeBox = pw.Expanded(
-      child: pw.Padding(
-        padding: pw.EdgeInsets.only(top: 0.6 * _mm),
-        child: pw.BarcodeWidget(
-          barcode: bc,
-          data: it.barcode,
-          drawText: !(it.isVariant || _isVariantStore),
-          textStyle: const pw.TextStyle(fontSize: 7),
-        ),
-      ),
-    );
-
     // ── Shoe / clothes label (like a printed shoe-box sticker) ──────────
-    //   STORE NAME
-    //   |||||||||||| barcode
-    //   ARTICLE            COLOUR
-    //   Rs 2799              5
+    //        STORE NAME            (bold, fills the width)
+    //     |||||||||||||||||        (small, wide barcode — no digits under it)
+    //   ARTICLE-CODE      COLOUR   (colour bold)
+    //   RS 2799               5    (price bold, size big)
+    // Everything scales with the label size (50 x 30 mm is the base).
     if (it.isVariant || _isVariantStore) {
+      final s = math
+          .min(layout.widthMm / 50, layout.heightMm / 30)
+          .clamp(0.5, 3.0)
+          .toDouble();
       final articleText = it.article.isNotEmpty ? it.article : it.name;
+      final storeLine = showStore && _storeName.isNotEmpty;
       return pw.Container(
         width: layout.widthMm * _mm,
         height: layout.heightMm * _mm,
-        padding:
-            pw.EdgeInsets.symmetric(horizontal: 2 * _mm, vertical: 1 * _mm),
+        padding: pw.EdgeInsets.symmetric(
+            horizontal: 2.2 * s * _mm, vertical: 1.4 * s * _mm),
         decoration: layout.isSheet
             ? pw.BoxDecoration(
                 border: pw.Border.all(color: PdfColors.grey300, width: 0.3))
             : null,
         child: pw.Column(
           crossAxisAlignment: pw.CrossAxisAlignment.stretch,
+          mainAxisAlignment: pw.MainAxisAlignment.spaceEvenly,
           children: [
-            if (showStore && _storeName.isNotEmpty)
-              pw.Text(_storeName.toUpperCase(),
-                  maxLines: 1,
-                  textAlign: pw.TextAlign.center,
-                  style: pw.TextStyle(
-                      fontSize: 6.5, fontWeight: pw.FontWeight.bold)),
-            barcodeBox,
-            pw.SizedBox(height: 0.6 * _mm),
+            if (storeLine)
+              pw.FittedBox(
+                fit: pw.BoxFit.scaleDown,
+                child: pw.Text(_storeName.toUpperCase(),
+                    maxLines: 1,
+                    style: pw.TextStyle(
+                        fontSize: 9.5 * s, fontWeight: pw.FontWeight.bold)),
+              ),
+            pw.Padding(
+              padding: pw.EdgeInsets.symmetric(horizontal: 2.5 * s * _mm),
+              child: pw.SizedBox(
+                height: 6.5 * s * _mm,
+                child: pw.BarcodeWidget(
+                  barcode: bc,
+                  data: it.barcode,
+                  drawText: false,
+                ),
+              ),
+            ),
             pw.Row(
-              mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
               crossAxisAlignment: pw.CrossAxisAlignment.end,
               children: [
                 pw.Expanded(
                   child: pw.Text(articleText,
                       maxLines: 1,
-                      style: const pw.TextStyle(fontSize: 6.5)),
+                      style: pw.TextStyle(fontSize: 7.5 * s)),
                 ),
                 if (it.color.isNotEmpty)
-                  pw.Text(it.color.toUpperCase(),
-                      maxLines: 1,
-                      style: pw.TextStyle(
-                          fontSize: 8, fontWeight: pw.FontWeight.bold)),
+                  pw.Padding(
+                    padding: pw.EdgeInsets.only(left: 1.5 * s * _mm),
+                    child: pw.Text(it.color.toUpperCase(),
+                        maxLines: 1,
+                        style: pw.TextStyle(
+                            fontSize: 10.5 * s,
+                            fontWeight: pw.FontWeight.bold)),
+                  ),
               ],
             ),
             pw.Row(
-              mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
               crossAxisAlignment: pw.CrossAxisAlignment.end,
               children: [
-                if (showPrice)
-                  pw.Text('RS ${it.price.toStringAsFixed(0)}',
-                      style: pw.TextStyle(
-                          fontSize: 9, fontWeight: pw.FontWeight.bold))
-                else
-                  pw.SizedBox(),
+                pw.Expanded(
+                  child: showPrice
+                      ? pw.Text('RS ${it.price.toStringAsFixed(0)}',
+                          maxLines: 1,
+                          style: pw.TextStyle(
+                              fontSize: 10.5 * s,
+                              fontWeight: pw.FontWeight.bold))
+                      : pw.SizedBox(),
+                ),
                 if (it.size.isNotEmpty)
-                  pw.Text(it.size,
-                      style: pw.TextStyle(
-                          fontSize: 13, fontWeight: pw.FontWeight.bold)),
+                  pw.ConstrainedBox(
+                    constraints: pw.BoxConstraints(
+                        maxWidth: layout.widthMm * 0.3 * _mm),
+                    child: pw.FittedBox(
+                      fit: pw.BoxFit.scaleDown,
+                      child: pw.Text(it.size,
+                          maxLines: 1,
+                          style: pw.TextStyle(
+                              fontSize: 17 * s,
+                              fontWeight: pw.FontWeight.bold)),
+                    ),
+                  ),
               ],
             ),
           ],

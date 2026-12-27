@@ -84,12 +84,8 @@ class _ReviewDialogState extends State<_ReviewDialog> {
 
   static void _restorePosScanner() {
     try {
-      ScannerService.to.setListener(Get.find<PosController>().onScanResult);
-    } catch (_) {
-      try {
-        ScannerService.to.setListener(null);
-      } catch (_) {}
-    }
+      ScannerService.to.restoreDefault();
+    } catch (_) {}
   }
 
   int get _newCount => widget.plans.where((p) => p.isNew).length;

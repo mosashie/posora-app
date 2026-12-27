@@ -5,6 +5,7 @@ import 'package:posora/src/controllers/dashboard_controller.dart';
 import 'package:posora/src/controllers/settings_controller.dart';
 import 'package:posora/src/theme/ai_app_theme.dart';
 import 'package:posora/src/views/auth/change_password_dialog.dart';
+import 'package:posora/src/views/lan/lan_status.dart';
 
 class AppSidebar extends StatelessWidget {
   AppSidebar({super.key});
@@ -101,6 +102,7 @@ class AppSidebar extends StatelessWidget {
                           nav(10, Icons.admin_panel_settings_rounded, 'Users'),
                           nav(9, Icons.settings_rounded, 'Settings'),
                           const SizedBox(height: 6),
+                          const LanStatusChip(),
                           Divider(color: C.cardBorder, height: 1),
                           _userChip(auth),
                         ],

@@ -102,6 +102,84 @@ class ProductDao {
     return rows.map(ProductModel.fromMap).toList();
   }
 
+  /// One page of active products for the POS panel. Every filter runs in
+  /// SQL, so the cost stays small with 100 000+ products: the screen only
+  /// ever holds one page at a time.
+  ///
+  /// [soldFrom]/[soldTo] keep only products sold in that period.
+  Future<List<ProductModel>> page({
+    String? categoryId,
+    String query = '',
+    DateTime? soldFrom,
+    DateTime? soldTo,
+    int limit = 60,
+    int offset = 0,
+  }) async {
+    final db = await _db;
+    final where = <String>['p.is_active = 1'];
+    final args = <Object?>[];
+    if (categoryId != null) {
+      where.add('p.category_id = ?');
+      args.add(categoryId);
+    }
+    final q = query.trim().toLowerCase();
+    if (q.isNotEmpty) {
+      final esc = q
+          .replaceAll('\\', '\\\\')
+          .replaceAll('%', r'\%')
+          .replaceAll('_', r'\_');
+      final like = '%$esc%';
+      where.add(
+          "(LOWER(p.name) LIKE ? ESCAPE '\\' OR p.barcode LIKE ? ESCAPE '\\' "
+          "OR LOWER(p.article) LIKE ? ESCAPE '\\' OR LOWER(p.sku) LIKE ? ESCAPE '\\')");
+      args.addAll([like, like, like, like]);
+    }
+    if (soldFrom != null && soldTo != null) {
+      where.add('''p.id IN (
+          SELECT si.product_id FROM sale_items si
+          JOIN sales s ON s.id = si.sale_id
+          WHERE s.created_at >= ? AND s.created_at <= ? AND si.quantity > 0)''');
+      args.addAll([soldFrom.toIso8601String(), soldTo.toIso8601String()]);
+    }
+    args.addAll([limit, offset]);
+    final rows = await db.rawQuery(
+        'SELECT p.* FROM products p WHERE ${where.join(' AND ')} '
+        'ORDER BY p.name COLLATE NOCASE ASC, p.id ASC LIMIT ? OFFSET ?',
+        args);
+    return rows.map(ProductModel.fromMap).toList();
+  }
+
+  /// Fresh copies of these products (to refresh stock numbers on screen).
+  Future<List<ProductModel>> getByIds(List<String> ids) async {
+    if (ids.isEmpty) return const [];
+    final db = await _db;
+    final out = <ProductModel>[];
+    for (var i = 0; i < ids.length; i += 400) {
+      final chunk = ids.sublist(i, i + 400 > ids.length ? ids.length : i + 400);
+      final marks = List.filled(chunk.length, '?').join(',');
+      final rows =
+          await db.rawQuery('SELECT * FROM products WHERE id IN ($marks)', chunk);
+      out.addAll(rows.map(ProductModel.fromMap));
+    }
+    return out;
+  }
+
+  /// Exact barcode (or SKU) lookup for the scanner — one indexed query.
+  Future<ProductModel?> findForScan(String code) async {
+    final c = code.trim();
+    if (c.isEmpty) return null;
+    final db = await _db;
+    var rows = await db.query('products',
+        where: 'barcode = ? AND is_active = 1', whereArgs: [c], limit: 1);
+    if (rows.isEmpty) {
+      rows = await db.query('products',
+          where: "sku = ? AND sku <> '' AND is_active = 1",
+          whereArgs: [c],
+          limit: 1);
+    }
+    return rows.isEmpty ? null : ProductModel.fromMap(rows.first);
+  }
+
   Future<List<ProductModel>> getLowStock() async {
     final db = await _db;
     final rows = await db.rawQuery(
@@ -259,15 +337,33 @@ class SaleDao {
   static final SaleDao instance = SaleDao._();
 
   /// Insert sale + items + decrement stock + update customer in one transaction
-  Future<void> completeSale({
+  ///
+  /// Returns the invoice number that was really saved. Normally that is
+  /// [sale.invoiceNo]; if another PC took the same number a moment earlier
+  /// (several PCs on one main PC) a fresh number is used, so one sale can
+  /// never overwrite another.
+  Future<String> completeSale({
     required SaleModel sale,
     required List<SaleItemModel> items,
     String? customerId,
   }) async {
     final db = await _db;
+    var savedInvoice = sale.invoiceNo;
     await db.transaction((txn) async {
+      // 0. Is this invoice number already used by a DIFFERENT sale?
+      final clash = await txn.query('sales',
+          columns: ['id'],
+          where: 'invoice_no = ? AND id <> ?',
+          whereArgs: [sale.invoiceNo, sale.id],
+          limit: 1);
+      if (clash.isNotEmpty) {
+        savedInvoice = await _freshInvoiceNo(txn, sale.invoiceNo);
+      }
+
       // 1. Insert sale header
-      await txn.insert('sales', sale.toMap(),
+      final saleMap = sale.toMap();
+      saleMap['invoice_no'] = savedInvoice;
+      await txn.insert('sales', saleMap,
           conflictAlgorithm: ConflictAlgorithm.replace);
 
       // 2. Insert line items + update stock
@@ -350,6 +446,26 @@ class SaleDao {
         }
       }
     });
+    return savedInvoice;
+  }
+
+  /// A free invoice number. INV-… sales continue after the highest number in
+  /// use; anything else (RET-…) gets a numeric suffix until it is free.
+  Future<String> _freshInvoiceNo(DatabaseExecutor txn, String wanted) async {
+    if (wanted.startsWith('INV-')) {
+      final r = await txn.rawQuery(
+          "SELECT MAX(CAST(SUBSTR(invoice_no, 5) AS INTEGER)) AS m "
+          "FROM sales WHERE invoice_no LIKE 'INV-%'");
+      final m = ((r.first['m'] as num?) ?? 1000).toInt();
+      return 'INV-${m + 1}';
+    }
+    for (var n = 2; n < 1000; n++) {
+      final cand = '$wanted-$n';
+      final used = await txn.query('sales',
+          columns: ['id'], where: 'invoice_no = ?', whereArgs: [cand], limit: 1);
+      if (used.isEmpty) return cand;
+    }
+    return '$wanted-${DateTime.now().millisecondsSinceEpoch}';
   }
 
   Future<List<SaleModel>> getAll({int limit = 50, int offset = 0}) async {

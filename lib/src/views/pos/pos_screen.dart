@@ -6,6 +6,7 @@ import 'package:posora/src/controllers/pos_controller.dart';
 import 'package:posora/src/models/app_models.dart';
 import 'package:posora/src/theme/ai_app_theme.dart';
 import 'package:posora/src/utils/scanner_services.dart';
+import 'package:posora/src/services/price_code_service.dart';
 import 'package:posora/src/utils/recipe_services.dart' show ReceiptService;
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -22,14 +23,16 @@ class _PosScreenState extends State<PosScreen> {
   @override
   void initState() {
     super.initState();
-    ScannerService.to.setListener((barcode) {
-      Get.find<PosController>().onScanResult(barcode);
-    });
+    final pos = Get.find<PosController>();
+    // Scanning works while the product search box (or nothing) has focus;
+    // typing in other fields (customer name, phone ...) is never touched.
+    ScannerService.to.setDefault(pos.onScanResult,
+        passThroughTextFields: true, scanField: pos.searchFocus);
   }
 
   @override
   void dispose() {
-    ScannerService.to.setListener(null);
+    ScannerService.to.clearDefault();
     super.dispose();
   }
 
@@ -110,7 +113,8 @@ class _ProductPanel extends StatelessWidget {
             Expanded(
               child: TextField(
                 controller: ctrl.searchController,
-                onChanged: (v) => ctrl.searchQuery.value = v,
+                focusNode: ctrl.searchFocus,
+                onChanged: ctrl.onSearchChanged,
                 style: TextStyle(color: C.text, fontSize: 13),
                 decoration: InputDecoration(
                   hintText: 'Search or scan barcode...',
@@ -119,10 +123,7 @@ class _ProductPanel extends StatelessWidget {
                       Icon(Icons.search_rounded, color: C.textSub, size: 18),
                   suffixIcon: Obx(() => ctrl.searchQuery.value.isNotEmpty
                       ? GestureDetector(
-                          onTap: () {
-                            ctrl.searchController.clear();
-                            ctrl.searchQuery.value = '';
-                          },
+                          onTap: ctrl.clearSearch,
                           child: Icon(Icons.close_rounded,
                               color: C.textSub, size: 15))
                       : const SizedBox.shrink()),
@@ -166,14 +167,15 @@ class _ProductPanel extends StatelessWidget {
                 : const SizedBox.shrink()),
           ]),
         ),
+        // ── Filter chips: Scanned · All · Sold Today · categories ──────────
         Obx(() => SingleChildScrollView(
               scrollDirection: Axis.horizontal,
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
               child: Row(
-                children: ctrl.categories.map((cat) {
-                  final isSelected = ctrl.selectedCategory.value == cat;
+                children: ctrl.filters.map((f) {
+                  final isSelected = ctrl.panelFilter.value == f.key;
                   return GestureDetector(
-                    onTap: () => ctrl.selectedCategory.value = cat,
+                    onTap: () => ctrl.setFilter(f.key),
                     child: AnimatedContainer(
                       duration: const Duration(milliseconds: 150),
                       margin: const EdgeInsets.only(right: 8),
@@ -187,47 +189,140 @@ class _ProductPanel extends StatelessWidget {
                                 isSelected ? AppColors.primary : C.cardBorder,
                             width: isSelected ? 1.5 : 1),
                       ),
-                      child: Text(cat,
-                          style: TextStyle(
-                              color: isSelected ? Colors.white : C.textSub,
-                              fontSize: 12,
-                              fontWeight: isSelected
-                                  ? FontWeight.w600
-                                  : FontWeight.w400)),
+                      child: Row(mainAxisSize: MainAxisSize.min, children: [
+                        if (f.key == 'scan') ...[
+                          Icon(Icons.qr_code_scanner_rounded,
+                              size: 14,
+                              color: isSelected ? Colors.white : C.textSub),
+                          const SizedBox(width: 5),
+                        ],
+                        Text(f.label,
+                            style: TextStyle(
+                                color: isSelected ? Colors.white : C.textSub,
+                                fontSize: 12,
+                                fontWeight: isSelected
+                                    ? FontWeight.w600
+                                    : FontWeight.w400)),
+                      ]),
                     ),
                   );
                 }).toList(),
               ),
             )),
-        Expanded(
-          child: Obx(() {
-            if (ctrl.isLoading.value)
-              return const Center(
-                  child: CircularProgressIndicator(color: AppColors.primary));
-            final products = ctrl.filteredProducts;
-            if (products.isEmpty) {
-              return Center(
-                  child: Column(mainAxisSize: MainAxisSize.min, children: [
-                const Text('🔍', style: TextStyle(fontSize: 36)),
-                const SizedBox(height: 10),
-                Text('No products found',
-                    style: TextStyle(color: C.textSub, fontSize: 13)),
-              ]));
-            }
-            return GridView.builder(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-              gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-                  maxCrossAxisExtent: 180,
-                  mainAxisExtent: 128,
-                  crossAxisSpacing: 10,
-                  mainAxisSpacing: 10),
-              itemCount: products.length,
-              itemBuilder: (_, i) => _ProductCard(product: products[i]),
-            );
-          }),
-        ),
+        const Expanded(child: _ProductGrid()),
       ]),
     );
+  }
+}
+
+/// The cards. Draws only what is on screen and asks the controller for the
+/// next page when the user scrolls near the end.
+class _ProductGrid extends StatefulWidget {
+  const _ProductGrid();
+  @override
+  State<_ProductGrid> createState() => _ProductGridState();
+}
+
+class _ProductGridState extends State<_ProductGrid> {
+  final _sc = ScrollController();
+  final ctrl = Get.find<PosController>();
+  final _workers = <Worker>[];
+
+  @override
+  void initState() {
+    super.initState();
+    _sc.addListener(() {
+      if (!_sc.hasClients) return;
+      final pos = _sc.position;
+      if (pos.hasPixels &&
+          pos.hasContentDimensions &&
+          pos.pixels > pos.maxScrollExtent - 600) {
+        ctrl.loadMore();
+      }
+    });
+    // New chip or new search → start again from the top. Only when the grid
+    // has really been laid out (a fresh grid has no scroll position yet).
+    void top(_) {
+      try {
+        if (_sc.hasClients && _sc.position.hasPixels) _sc.jumpTo(0);
+      } catch (_) {}
+    }
+
+    _workers.add(ever(ctrl.panelFilter, top));
+    _workers.add(ever(ctrl.searchQuery, top));
+  }
+
+  @override
+  void dispose() {
+    for (final w in _workers) {
+      w.dispose();
+    }
+    _sc.dispose();
+    super.dispose();
+  }
+
+  /// A big window may show more than one page: keep filling it.
+  void _fillIfShort(bool more) {
+    if (!mounted || !_sc.hasClients || !more) return;
+    final pos = _sc.position;
+    if (pos.hasContentDimensions && pos.maxScrollExtent <= 0) {
+      ctrl.loadMore();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Obx(() {
+      final products = ctrl.shownProducts;
+      final scanView = ctrl.isScanView;
+      final loading = ctrl.panelLoading.value;
+      final more = ctrl.panelHasMore.value; // rebuild when it changes
+      WidgetsBinding.instance
+          .addPostFrameCallback((_) => _fillIfShort(more));
+
+      if (products.isEmpty) {
+        if (!scanView && loading) {
+          return const Center(
+              child: CircularProgressIndicator(color: AppColors.primary));
+        }
+        return Center(
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Icon(scanView ? Icons.qr_code_scanner_rounded : Icons.search_off_rounded,
+              size: 46, color: C.textMuted),
+          const SizedBox(height: 12),
+          Text(scanView ? 'Scan a product to add it to the cart' : 'No products found',
+              style: TextStyle(
+                  color: C.textSub, fontSize: 14, fontWeight: FontWeight.w600)),
+          if (scanView) ...[
+            const SizedBox(height: 6),
+            Text('Tap All, Sold Today or a category above to browse products',
+                style: TextStyle(color: C.textMuted, fontSize: 12)),
+          ],
+        ]));
+      }
+
+      return Stack(children: [
+        GridView.builder(
+          controller: _sc,
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+          gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+              maxCrossAxisExtent: 180,
+              mainAxisExtent: 128,
+              crossAxisSpacing: 10,
+              mainAxisSpacing: 10),
+          itemCount: products.length,
+          itemBuilder: (_, i) =>
+              _ProductCard(key: ValueKey(products[i].id), product: products[i]),
+        ),
+        if (loading)
+          const Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              child: LinearProgressIndicator(
+                  minHeight: 2, color: AppColors.primary)),
+      ]);
+    });
   }
 }
 
@@ -235,7 +330,7 @@ class _ProductPanel extends StatelessWidget {
 
 class _ProductCard extends StatefulWidget {
   final ProductModel product;
-  const _ProductCard({required this.product});
+  const _ProductCard({super.key, required this.product});
   @override
   State<_ProductCard> createState() => _ProductCardState();
 }
@@ -288,6 +383,9 @@ class _ProductCardState extends State<_ProductCard>
           final isExpired = widget.product.isExpired;
           final isOut =
               widget.product.stock <= 0 || remaining <= 0 || isExpired;
+          // Read here (inside Obx) so the card follows the Settings key.
+          final code =
+              PriceCodeService.instance.encode(widget.product.costPrice);
 
           return Container(
             decoration: BoxDecoration(
@@ -309,8 +407,52 @@ class _ProductCardState extends State<_ProductCard>
                 child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(widget.product.emoji,
-                          style: const TextStyle(fontSize: 26)),
+                      Row(
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          children: [
+                            Text(widget.product.emoji,
+                                style: const TextStyle(fontSize: 26)),
+                            if (qty > 0) ...[
+                              const SizedBox(width: 6),
+                              Container(
+                                constraints:
+                                    const BoxConstraints(minWidth: 20),
+                                height: 20,
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 5),
+                                decoration: BoxDecoration(
+                                    color: AppColors.primary,
+                                    borderRadius: BorderRadius.circular(10)),
+                                child: Center(
+                                    child: Text(fmtQty(qty),
+                                        style: const TextStyle(
+                                            color: Colors.white,
+                                            fontSize: 10,
+                                            fontWeight: FontWeight.w700))),
+                              ),
+                            ],
+                            const SizedBox(width: 6),
+                            // Cost price in the shop's private code
+                            // (no title, so a customer cannot tell what it is).
+                            Expanded(
+                              child: code.isEmpty
+                                  ? const SizedBox.shrink()
+                                  : Align(
+                                      alignment: Alignment.centerRight,
+                                      child: FittedBox(
+                                        fit: BoxFit.scaleDown,
+                                        child: Text(code,
+                                            style: TextStyle(
+                                                color: isOut
+                                                    ? C.textMuted
+                                                    : AppColors.orange,
+                                                fontSize: 19,
+                                                fontWeight: FontWeight.w900,
+                                                letterSpacing: 1)),
+                                      ),
+                                    ),
+                            ),
+                          ]),
                       const Spacer(),
                       Text(widget.product.name,
                           style: TextStyle(
@@ -365,26 +507,6 @@ class _ProductCardState extends State<_ProductCard>
                         ),
                     ]),
               ),
-              // ── CHANGED: badge shows 0.5 not 0.5000, wider for decimals
-              if (qty > 0)
-                Positioned(
-                  top: 8,
-                  right: 8,
-                  child: Container(
-                    constraints: const BoxConstraints(minWidth: 20),
-                    height: 20,
-                    padding: const EdgeInsets.symmetric(horizontal: 5),
-                    decoration: BoxDecoration(
-                        color: AppColors.primary,
-                        borderRadius: BorderRadius.circular(10)),
-                    child: Center(
-                        child: Text(fmtQty(qty),
-                            style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 10,
-                                fontWeight: FontWeight.w700))),
-                  ),
-                ),
               // ── CHANGE 4: Expired overlay ─────────────────────────────────
               if (isOut)
                 Positioned.fill(
@@ -964,14 +1086,19 @@ class _CartTotals extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final ctrl = Get.find<PosController>();
-    return Obx(() => Padding(
+    return Obx(() {
+      // Read inside the Obx so these follow the cart and the Settings key.
+      final costCode = PriceCodeService.instance.encode(ctrl.cartCost);
+      final isAmt = ctrl.discountIsAmount.value;
+      final dv = ctrl.globalDiscount.value;
+      final discLabel = isAmt ? 'Rs ${fmtQty(dv)}' : '${fmtQty(dv)}%';
+      return Padding(
           padding: const EdgeInsets.fromLTRB(14, 10, 14, 8),
           child: Column(children: [
             _row('Subtotal', 'Rs ${ctrl.subtotal.toStringAsFixed(0)}',
                 C.textSub),
-            if (ctrl.globalDiscount.value > 0)
-              _row(
-                  'Discount (${ctrl.globalDiscount.value.toStringAsFixed(0)}%)',
+            if (ctrl.discountAmount > 0)
+              _row(isAmt ? 'Discount' : 'Discount ($discLabel)',
                   '- Rs ${ctrl.discountAmount.toStringAsFixed(0)}',
                   AppColors.green),
             if (ctrl.taxEnabled.value)
@@ -986,6 +1113,35 @@ class _CartTotals extends StatelessWidget {
                       color: C.text,
                       fontSize: 14,
                       fontWeight: FontWeight.w700)),
+              // Cost of everything in the cart, in the private price code
+              // (no title).
+              if (costCode.isNotEmpty)
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 8, vertical: 2),
+                          decoration: BoxDecoration(
+                              color: AppColors.orange.withOpacity(0.12),
+                              borderRadius: BorderRadius.circular(6)),
+                          child: Text(costCode,
+                              style: const TextStyle(
+                                  color: AppColors.orange,
+                                  fontSize: 17,
+                                  fontWeight: FontWeight.w900,
+                                  letterSpacing: 1)),
+                        ),
+                      ),
+                    ),
+                  ),
+                )
+              else
+                const Spacer(),
               Text('Rs ${ctrl.total.toStringAsFixed(0)}',
                   style: const TextStyle(
                       color: AppColors.green,
@@ -996,8 +1152,7 @@ class _CartTotals extends StatelessWidget {
             Row(children: [
               Expanded(
                   child: GestureDetector(
-                onTap: () =>
-                    ctrl.openNumpad('discount', ctrl.globalDiscount.value),
+                onTap: () => ctrl.openNumpad('discount', dv),
                 child: Container(
                   padding: const EdgeInsets.symmetric(vertical: 7),
                   decoration: BoxDecoration(
@@ -1010,10 +1165,7 @@ class _CartTotals extends StatelessWidget {
                         Icon(Icons.local_offer_rounded,
                             size: 13, color: C.textSub),
                         const SizedBox(width: 5),
-                        Text(
-                            ctrl.globalDiscount.value > 0
-                                ? 'Disc ${ctrl.globalDiscount.value.toStringAsFixed(0)}%'
-                                : 'Discount',
+                        Text(dv > 0 ? 'Disc $discLabel' : 'Discount',
                             style: TextStyle(color: C.textSub, fontSize: 11)),
                       ]),
                 ),
@@ -1060,7 +1212,8 @@ class _CartTotals extends StatelessWidget {
               ),
             ]),
           ]),
-        ));
+      );
+    });
   }
 
   Widget _row(String l, String v, Color vc) => Padding(
@@ -1906,6 +2059,30 @@ class _ReceiptModal extends StatelessWidget {
                   )),
                   Expanded(
                       child: GestureDetector(
+                    onTap: () => ReceiptService.instance
+                        .savePdf(sale: sale, items: items),
+                    child: Container(
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        margin: const EdgeInsets.only(right: 8),
+                        decoration: BoxDecoration(
+                            color: C.bg,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: C.cardBorder)),
+                        child: Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Icon(Icons.picture_as_pdf_rounded,
+                                  color: C.textSub, size: 16),
+                              SizedBox(width: 6),
+                              Text('Save PDF',
+                                  style: TextStyle(
+                                      color: C.textSub,
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w600)),
+                            ])),
+                  )),
+                  Expanded(
+                      child: GestureDetector(
                     onTap: () => ctrl.showReceiptModal.value = false,
                     child: Container(
                         padding: const EdgeInsets.symmetric(vertical: 12),
@@ -1965,117 +2142,271 @@ class _CustomerModal extends StatelessWidget {
             color: C.card,
             borderRadius: BorderRadius.circular(16),
             border: Border.all(color: C.cardBorder)),
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          _modalHeader(
-              icon: '👥',
-              title: 'Select Customer',
-              onClose: () => ctrl.showCustomerModal.value = false),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
-            child: TextField(
-              controller: ctrl.customerSearchController,
-              onChanged: (v) => ctrl.customerSearch.value = v,
-              style: TextStyle(color: C.text, fontSize: 13),
-              decoration: InputDecoration(
-                hintText: 'Search by name or phone...',
-                hintStyle: TextStyle(color: C.textMuted, fontSize: 13),
-                prefixIcon:
-                    Icon(Icons.search_rounded, color: C.textSub, size: 16),
-                filled: true,
-                fillColor: C.bg,
-                contentPadding: const EdgeInsets.symmetric(vertical: 10),
-                border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(8),
-                    borderSide: BorderSide(color: C.cardBorder)),
-                enabledBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(8),
-                    borderSide: BorderSide(color: C.cardBorder)),
-                focusedBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(8),
-                    borderSide: const BorderSide(color: AppColors.primary)),
-              ),
+        child: Obx(() {
+          final adding = ctrl.addingCustomer.value;
+          return Column(mainAxisSize: MainAxisSize.min, children: [
+            _modalHeader(
+                icon: adding ? '➕' : '👥',
+                title: adding ? 'Add Customer' : 'Select Customer',
+                onClose: () => ctrl.showCustomerModal.value = false),
+            if (adding)
+              _AddCustomerForm(ctrl: ctrl)
+            else ...[
+              _customerSearchBar(ctrl),
+              Divider(color: C.cardBorder, height: 1),
+              Flexible(child: _CustomerList(ctrl: ctrl)),
+            ],
+          ]);
+        }),
+      ),
+    );
+  }
+}
+
+/// Search box + "Add" button at the top of the customer popup.
+Widget _customerSearchBar(PosController ctrl) => Padding(
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
+      child: Row(children: [
+        Expanded(
+          child: TextField(
+            controller: ctrl.customerSearchController,
+            onChanged: (v) => ctrl.customerSearch.value = v,
+            style: TextStyle(color: C.text, fontSize: 13),
+            decoration: InputDecoration(
+              hintText: 'Search by name or phone...',
+              hintStyle: TextStyle(color: C.textMuted, fontSize: 13),
+              prefixIcon:
+                  Icon(Icons.search_rounded, color: C.textSub, size: 16),
+              filled: true,
+              fillColor: C.bg,
+              contentPadding: const EdgeInsets.symmetric(vertical: 10),
+              border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(8),
+                  borderSide: BorderSide(color: C.cardBorder)),
+              enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(8),
+                  borderSide: BorderSide(color: C.cardBorder)),
+              focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(8),
+                  borderSide: const BorderSide(color: AppColors.primary)),
             ),
           ),
-          Divider(color: C.cardBorder, height: 1),
-          Flexible(
-              child: Obx(() => ListView.separated(
-                    padding: const EdgeInsets.symmetric(vertical: 6),
-                    itemCount: ctrl.filteredCustomers.length,
-                    separatorBuilder: (_, __) =>
-                        Divider(color: C.cardBorder, height: 1),
-                    itemBuilder: (_, i) {
-                      final c = ctrl.filteredCustomers[i];
-                      final isSelected =
-                          ctrl.selectedCustomer.value?.id == c.id;
-                      return GestureDetector(
-                        onTap: () {
-                          ctrl.selectedCustomer.value = c;
-                          ctrl.showCustomerModal.value = false;
-                          ctrl.customerSearch.value = '';
-                          ctrl.customerSearchController.clear();
-                          if (ctrl.checkoutType.value == CheckoutType.kata) {
-                            ctrl.kataAmount.value = ctrl.total;
-                            ctrl.showPaymentModal.value = true;
-                          }
-                        },
-                        child: Container(
-                          color: isSelected
-                              ? AppColors.primary.withOpacity(0.06)
-                              : Colors.transparent,
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 16, vertical: 11),
-                          child: Row(children: [
-                            Container(
-                                width: 36,
-                                height: 36,
-                                decoration: BoxDecoration(
-                                    color: AppColors.primary.withOpacity(0.1),
-                                    shape: BoxShape.circle),
-                                child: Center(
-                                    child: Text(c.initials,
-                                        style: const TextStyle(
-                                            color: AppColors.primary,
-                                            fontWeight: FontWeight.w700)))),
-                            const SizedBox(width: 12),
-                            Expanded(
-                                child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                  Text(c.name,
-                                      style: TextStyle(
-                                          color: C.text,
-                                          fontSize: 13,
-                                          fontWeight: FontWeight.w500)),
-                                  Text(c.phone,
-                                      style: TextStyle(
-                                          color: C.textSub, fontSize: 11)),
-                                ])),
-                            if (c.kataBalance > 0)
-                              Container(
-                                  padding: const EdgeInsets.symmetric(
-                                      horizontal: 7, vertical: 3),
-                                  decoration: BoxDecoration(
-                                      color: AppColors.orange.withOpacity(0.1),
-                                      borderRadius: BorderRadius.circular(4)),
-                                  child: Text(
-                                      'Rs ${c.kataBalance.toStringAsFixed(0)}',
-                                      style: const TextStyle(
-                                          color: AppColors.orange,
-                                          fontSize: 10,
-                                          fontWeight: FontWeight.w600))),
-                            if (isSelected)
-                              const Padding(
-                                  padding: EdgeInsets.only(left: 8),
-                                  child: Icon(Icons.check_circle_rounded,
-                                      color: AppColors.primary, size: 18)),
-                          ]),
-                        ),
-                      );
-                    },
-                  ))),
+        ),
+        const SizedBox(width: 8),
+        ElevatedButton.icon(
+          onPressed: ctrl.startAddCustomer,
+          icon: const Icon(Icons.person_add_alt_1_rounded, size: 16),
+          label: const Text('Add'),
+          style: ElevatedButton.styleFrom(
+              backgroundColor: AppColors.primary,
+              foregroundColor: Colors.white,
+              elevation: 0,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(8))),
+        ),
+      ]),
+    );
+
+/// The list. Rebuilds by itself when a customer is added anywhere.
+class _CustomerList extends StatelessWidget {
+  final PosController ctrl;
+  const _CustomerList({required this.ctrl});
+
+  @override
+  Widget build(BuildContext context) {
+    return Obx(() {
+      final list = ctrl.filteredCustomers;
+      final selectedId = ctrl.selectedCustomer.value?.id;
+      if (list.isEmpty) {
+        return Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Text('No customer found',
+                style: TextStyle(color: C.textSub, fontSize: 13)),
+            const SizedBox(height: 10),
+            TextButton.icon(
+              onPressed: ctrl.startAddCustomer,
+              icon: const Icon(Icons.person_add_alt_1_rounded, size: 16),
+              label: const Text('Add as new customer'),
+            ),
+          ]),
+        );
+      }
+      return ListView.separated(
+        padding: const EdgeInsets.symmetric(vertical: 6),
+        shrinkWrap: true,
+        itemCount: list.length,
+        separatorBuilder: (_, __) => Divider(color: C.cardBorder, height: 1),
+        itemBuilder: (_, i) {
+          final c = list[i];
+          final isSelected = selectedId == c.id;
+          return GestureDetector(
+            onTap: () => ctrl.selectCustomer(c),
+            child: Container(
+              color: isSelected
+                  ? AppColors.primary.withOpacity(0.06)
+                  : Colors.transparent,
+              padding:
+                  const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
+              child: Row(children: [
+                Container(
+                    width: 36,
+                    height: 36,
+                    decoration: BoxDecoration(
+                        color: AppColors.primary.withOpacity(0.1),
+                        shape: BoxShape.circle),
+                    child: Center(
+                        child: Text(c.initials,
+                            style: const TextStyle(
+                                color: AppColors.primary,
+                                fontWeight: FontWeight.w700)))),
+                const SizedBox(width: 12),
+                Expanded(
+                    child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                      Text(c.name,
+                          style: TextStyle(
+                              color: C.text,
+                              fontSize: 13,
+                              fontWeight: FontWeight.w500)),
+                      Text(c.phone,
+                          style: TextStyle(color: C.textSub, fontSize: 11)),
+                    ])),
+                if (c.kataBalance > 0)
+                  Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 7, vertical: 3),
+                      decoration: BoxDecoration(
+                          color: AppColors.orange.withOpacity(0.1),
+                          borderRadius: BorderRadius.circular(4)),
+                      child: Text('Rs ${c.kataBalance.toStringAsFixed(0)}',
+                          style: const TextStyle(
+                              color: AppColors.orange,
+                              fontSize: 10,
+                              fontWeight: FontWeight.w600))),
+                if (isSelected)
+                  const Padding(
+                      padding: EdgeInsets.only(left: 8),
+                      child: Icon(Icons.check_circle_rounded,
+                          color: AppColors.primary, size: 18)),
+              ]),
+            ),
+          );
+        },
+      );
+    });
+  }
+}
+
+/// Quick "new customer" form inside the popup. Name is required.
+/// Enter moves to the next box; Enter in the last box saves.
+class _AddCustomerForm extends StatefulWidget {
+  final PosController ctrl;
+  const _AddCustomerForm({required this.ctrl});
+
+  @override
+  State<_AddCustomerForm> createState() => _AddCustomerFormState();
+}
+
+class _AddCustomerFormState extends State<_AddCustomerForm> {
+  final _nameF = FocusNode();
+  final _phoneF = FocusNode();
+  final _addrF = FocusNode();
+
+  PosController get ctrl => widget.ctrl;
+
+  @override
+  void dispose() {
+    _nameF.dispose();
+    _phoneF.dispose();
+    _addrF.dispose();
+    super.dispose();
+  }
+
+  Widget _field(TextEditingController c, String label, IconData icon,
+          {required FocusNode focus,
+          bool autofocus = false,
+          TextInputType type = TextInputType.text,
+          TextInputAction action = TextInputAction.next,
+          required void Function(String) onSubmit}) =>
+      Padding(
+        padding: const EdgeInsets.only(bottom: 10),
+        child: TextField(
+          controller: c,
+          focusNode: focus,
+          autofocus: autofocus,
+          keyboardType: type,
+          textInputAction: action,
+          onSubmitted: onSubmit,
+          style: TextStyle(color: C.text, fontSize: 13),
+          decoration: InputDecoration(
+            labelText: label,
+            labelStyle: TextStyle(color: C.textSub, fontSize: 12),
+            prefixIcon: Icon(icon, color: C.textSub, size: 16),
+            filled: true,
+            fillColor: C.bg,
+            isDense: true,
+            contentPadding: const EdgeInsets.symmetric(vertical: 11),
+            border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(8),
+                borderSide: BorderSide(color: C.cardBorder)),
+            enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(8),
+                borderSide: BorderSide(color: C.cardBorder)),
+            focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(8),
+                borderSide: const BorderSide(color: AppColors.primary)),
+          ),
+        ),
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+      child: Column(mainAxisSize: MainAxisSize.min, children: [
+        _field(ctrl.newCustName, 'Name *', Icons.person_rounded,
+            focus: _nameF,
+            autofocus: true,
+            onSubmit: (_) => _phoneF.requestFocus()),
+        _field(ctrl.newCustPhone, 'Phone (optional)', Icons.phone_rounded,
+            focus: _phoneF,
+            type: TextInputType.phone,
+            onSubmit: (_) => _addrF.requestFocus()),
+        _field(ctrl.newCustAddress, 'Address (optional)',
+            Icons.location_on_rounded,
+            focus: _addrF,
+            action: TextInputAction.done,
+            onSubmit: (_) => ctrl.saveNewCustomer()),
+        const SizedBox(height: 4),
+        Row(children: [
+          Expanded(
+            child: OutlinedButton(
+              onPressed: () => ctrl.addingCustomer.value = false,
+              style: OutlinedButton.styleFrom(
+                  side: BorderSide(color: C.cardBorder),
+                  padding: const EdgeInsets.symmetric(vertical: 13)),
+              child: Text('Back', style: TextStyle(color: C.textSub)),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            flex: 2,
+            child: ElevatedButton.icon(
+              onPressed: ctrl.saveNewCustomer,
+              icon: const Icon(Icons.check_rounded, size: 16),
+              label: const Text('Save & Select'),
+              style: ElevatedButton.styleFrom(
+                  backgroundColor: AppColors.primary,
+                  foregroundColor: Colors.white,
+                  elevation: 0,
+                  padding: const EdgeInsets.symmetric(vertical: 13)),
+            ),
+          ),
         ]),
-      ),
+      ]),
     );
   }
 }
@@ -2117,7 +2448,9 @@ class _NumpadModal extends StatelessWidget {
                                     ? 'Sale Price (Rs)'
                                     : ctrl.numpadTarget.value.startsWith('qty_')
                                         ? 'Quantity'
-                                        : 'Discount %',
+                                        : ctrl.discountIsAmount.value
+                                            ? 'Discount (Rs)'
+                                            : 'Discount %',
                         style: TextStyle(color: C.textSub, fontSize: 11),
                       ),
                       const SizedBox(height: 6),
@@ -2131,6 +2464,16 @@ class _NumpadModal extends StatelessWidget {
                               fontWeight: FontWeight.w700)),
                     ]),
               ),
+              // Discount can be a percent or a fixed Rs amount.
+              if (ctrl.numpadTarget.value == 'discount')
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+                  child: Row(children: [
+                    _discModeBtn(ctrl, '%', !ctrl.discountIsAmount.value, false),
+                    const SizedBox(width: 8),
+                    _discModeBtn(ctrl, 'Rs', ctrl.discountIsAmount.value, true),
+                  ]),
+                ),
               Padding(
                 padding: const EdgeInsets.all(12),
                 child: GridView.builder(
@@ -2187,6 +2530,28 @@ class _NumpadModal extends StatelessWidget {
     );
   }
 }
+
+Widget _discModeBtn(PosController ctrl, String label, bool on, bool amount) =>
+    Expanded(
+      child: GestureDetector(
+        onTap: () => ctrl.setDiscountMode(amount: amount),
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: 9),
+          decoration: BoxDecoration(
+            color: on ? AppColors.primary : C.bg,
+            borderRadius: BorderRadius.circular(8),
+            border:
+                Border.all(color: on ? AppColors.primary : C.cardBorder),
+          ),
+          child: Center(
+              child: Text(label,
+                  style: TextStyle(
+                      color: on ? Colors.white : C.textSub,
+                      fontSize: 14,
+                      fontWeight: FontWeight.w700))),
+        ),
+      ),
+    );
 
 // ─── Shared helpers (unchanged) ───────────────────────────────────────────────
 

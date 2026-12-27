@@ -1,36 +1,22 @@
-; windows/installer/posora_setup.iss
+; posora_setup.iss — Inno Setup script for the Posora Windows installer.
 ;
-; Run this in Inno Setup (free, Windows-only: jrsoftware.org/isinfo.php)
-; AFTER you've run `flutter build windows --release` on your Windows
-; machine. Open this file in the Inno Setup Compiler and click Compile —
-; the finished installer appears in installer_output\.
+; Built automatically by GitHub (.github/workflows/build-windows.yml) — you do
+; not need a Windows PC. The version is passed in by the build
+; (/DMyAppVersion=1.0.1); the default below is only used for a manual compile.
 ;
-; ── One-time setup before your FIRST build ──────────────────────────────
-; 1. Generate a GUID: in Inno Setup, Tools menu -> Generate GUID. Paste it
-;    below in place of the placeholder. NEVER change this GUID again in
-;    future versions — it's how Windows/Inno Setup recognizes "this is
-;    still Posora" and correctly upgrades in place instead of installing
-;    a confusing second copy.
-; 2. Check build\windows\x64\runner\Release\ after your first
-;    `flutter build windows --release` and confirm the .exe is actually
-;    named posora.exe — if it's named something else, update every
-;    "posora.exe" reference below to match.
-;
-; ── Every release after that ────────────────────────────────────────────
-; 1. Bump the version in pubspec.yaml (e.g. 1.0.0+1 -> 1.1.0+2)
-; 2. Bump AppVersion below to match (just the version part, e.g. "1.1.0")
-; 3. flutter build windows --release
-; 4. Compile this script
-; 5. Update the app_meta/latest Firestore doc to the new version number
+; AppId below identifies "Posora" to Windows. NEVER change it: it is how a new
+; installer knows to update the existing install in place (keeping the shop's
+; data, which lives in the user's AppData folder, not in the install folder).
 
 #define MyAppName "Posora"
-#define MyAppVersion "1.0.0"
+#ifndef MyAppVersion
+  #define MyAppVersion "1.0.0"
+#endif
 #define MyAppPublisher "Mellitron Tech"
 #define MyAppExeName "posora.exe"
 
 [Setup]
-; ⚠️ Replace with your own generated GUID — keep the braces, keep it forever
-AppId={{PASTE-YOUR-GENERATED-GUID-HERE}}
+AppId={{619070FA-5F96-48A8-8E9A-9530BC021E4A}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppPublisher={#MyAppPublisher}
@@ -63,7 +49,13 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription:
 [Files]
 ; Everything flutter build windows produced — the exe, the Flutter engine
 ; dll, data/ folder with your assets, all of it.
-Source: "..\..\build\windows\x64\runner\Release\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "build\windows\x64\runner\Release\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+; Microsoft Visual C++ runtime (Flutter apps need it; a clean Windows PC may not
+; have it). The build downloads vc_redist.x64.exe next to this script.
+#if FileExists("vc_redist.x64.exe")
+Source: "vc_redist.x64.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall
+#endif
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
@@ -71,6 +63,9 @@ Name: "{group}\Uninstall {#MyAppName}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
 
 [Run]
+#if FileExists("vc_redist.x64.exe")
+Filename: "{tmp}\vc_redist.x64.exe"; Parameters: "/install /quiet /norestart"; Flags: waituntilterminated runhidden; StatusMsg: "Installing Microsoft runtime..."
+#endif
 ; Let other PCs in the shop reach this PC when it is the main PC (Multi-PC).
 ; Private/domain networks only; data port 8765 (TCP) and finder port 8766 (UDP).
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""Posora Multi-PC"" dir=in action=allow protocol=TCP localport=8765 profile=private,domain"; Flags: runhidden; StatusMsg: "Allowing Posora on the shop network..."

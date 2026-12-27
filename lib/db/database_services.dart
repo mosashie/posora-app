@@ -129,6 +129,27 @@ class DatabaseService {
   Future<List<ProductModel>> getProducts({bool activeOnly = false}) =>
       _prodDao.getAll(activeOnly: activeOnly);
   Future<List<ProductModel>> searchProducts(String q) => _prodDao.search(q);
+
+  /// One page of products for the POS panel (all filtering done in SQL).
+  Future<List<ProductModel>> getProductsPage({
+    String? categoryId,
+    String query = '',
+    DateTime? soldFrom,
+    DateTime? soldTo,
+    int limit = 60,
+    int offset = 0,
+  }) =>
+      _prodDao.page(
+          categoryId: categoryId,
+          query: query,
+          soldFrom: soldFrom,
+          soldTo: soldTo,
+          limit: limit,
+          offset: offset);
+  Future<List<ProductModel>> getProductsByIds(List<String> ids) =>
+      _prodDao.getByIds(ids);
+  Future<ProductModel?> findProductForScan(String code) =>
+      _prodDao.findForScan(code);
   Future<List<ProductModel>> getLowStockProducts() => _prodDao.getLowStock();
   Future<void> saveProduct(ProductModel p) => _prodDao.insert(p);
   Future<void> updateProduct(ProductModel p) => _prodDao.update(p);
@@ -142,21 +163,36 @@ class DatabaseService {
       _custDao.getAll(activeOnly: activeOnly);
   Future<List<CustomerModel>> getCustomersWithKata() => _custDao.getWithKata();
   Future<List<CustomerModel>> searchCustomers(String q) => _custDao.search(q);
-  Future<void> saveCustomer(CustomerModel c) => _custDao.insert(c);
-  Future<void> updateCustomer(CustomerModel c) => _custDao.update(c);
-  Future<void> deleteCustomer(String id) => _custDao.delete(id);
+  // Every customer change is announced, so the Customers screen and the POS
+  // customer list (on this PC and on the other PCs) update at once.
+  Future<void> saveCustomer(CustomerModel c) async {
+    await _custDao.insert(c);
+    DatabaseHelper.instance.notifyChange('customers');
+  }
+
+  Future<void> updateCustomer(CustomerModel c) async {
+    await _custDao.update(c);
+    DatabaseHelper.instance.notifyChange('customers');
+  }
+
+  Future<void> deleteCustomer(String id) async {
+    await _custDao.delete(id);
+    DatabaseHelper.instance.notifyChange('customers');
+  }
 
   // ── Sale operations ───────────────────────────────────────────────────────
 
-  Future<void> completeSale({
+  /// Returns the invoice number that was really saved (see SaleDao).
+  Future<String> completeSale({
     required SaleModel sale,
     required List<SaleItemModel> items,
     String? customerId,
   }) async {
-    await _saleDao.completeSale(
+    final saved = await _saleDao.completeSale(
         sale: sale, items: items, customerId: customerId);
     DatabaseHelper.instance.notifyChange('sales');
     DatabaseHelper.instance.notifyChange('customers'); // ← ADD
+    return saved;
   }
 
   Future<String> nextInvoiceNumber() => _saleDao.nextInvoiceNumber();

@@ -3,6 +3,10 @@ import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 import 'package:posora/src/controllers/settings_controller.dart';
 import 'package:posora/src/theme/ai_app_theme.dart';
+import 'package:posora/src/views/lan/lan_settings_section.dart';
+import 'package:posora/src/views/settings/price_code_section.dart';
+import 'package:posora/src/views/settings/backup_panel.dart';
+import 'package:posora/src/views/settings/store_logo_picker.dart';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //  SettingsScreen
@@ -45,6 +49,10 @@ class SettingsScreen extends StatelessWidget {
                       _Divider(),
                       _SecuritySection(),
                       _Divider(),
+                      const PriceCodeSection(),
+                      _Divider(),
+                      const LanSettingsSection(),
+                      _Divider(),
                       _AboutSection(),
                     ],
                   ),
@@ -70,6 +78,8 @@ class _SettingsNav extends StatelessWidget {
     (icon: Icons.notifications_rounded, label: 'Notifications'),
     (icon: Icons.backup_rounded, label: 'Data & Backup'),
     (icon: Icons.lock_rounded, label: 'Security'),
+    (icon: Icons.vpn_key_rounded, label: 'Price Code'),
+    (icon: Icons.lan_rounded, label: 'Multi-PC (LAN)'),
     (icon: Icons.info_rounded, label: 'About'),
   ];
 
@@ -250,6 +260,8 @@ class _BusinessProfileSection extends StatelessWidget {
                   ])),
             ]),
           )),
+      const SizedBox(height: 16),
+      const StoreLogoPicker(),
       const SizedBox(height: 16),
 
       // Form grid
@@ -622,133 +634,13 @@ class _DataBackupSection extends StatelessWidget {
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       _SectionHeader(
         title: 'Data & Backup',
-        subtitle: 'Export, import and manage your database',
+        subtitle: 'Back up, restore and protect your shop data',
         icon: Icons.backup_rounded,
         color: AppColors.primary,
       ),
 
-      // Last backup info
-      Obx(() => Container(
-            padding: const EdgeInsets.all(14),
-            decoration: BoxDecoration(
-              color: C.card,
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: C.cardBorder),
-            ),
-            child: Row(children: [
-              Container(
-                width: 36,
-                height: 36,
-                decoration: BoxDecoration(
-                  color: AppColors.green.withOpacity(0.12),
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: const Icon(Icons.cloud_done_rounded,
-                    color: AppColors.green, size: 18),
-              ),
-              const SizedBox(width: 12),
-              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text('Last Backup',
-                    style: TextStyle(
-                        color: C.textSub,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w600)),
-                Text(ctrl.lastBackupStr,
-                    style: TextStyle(
-                        color: C.text,
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600)),
-              ]),
-              const Spacer(),
-              if (ctrl.backupMessage.value.isNotEmpty)
-                Flexible(
-                  child: Text(ctrl.backupMessage.value,
-                      style: TextStyle(color: C.textMuted, fontSize: 11),
-                      overflow: TextOverflow.ellipsis),
-                ),
-            ]),
-          )),
-      const SizedBox(height: 16),
-
-      // Action cards
-      Row(children: [
-        Expanded(
-          child: _actionCard(
-            icon: Icons.download_rounded,
-            emoji: '💾',
-            title: 'Export Database',
-            sub: 'Download full backup as JSON\nIncludes all data & settings',
-            color: AppColors.primary,
-            loading: Get.find<SettingsController>().isExporting,
-            onTap: ctrl.exportDatabase,
-          ),
-        ),
-        const SizedBox(width: 12),
-        Expanded(
-          child: _actionCard(
-            icon: Icons.upload_rounded,
-            emoji: '📂',
-            title: 'Import / Restore',
-            sub: 'Restore from a backup JSON\nWill overwrite current data',
-            color: AppColors.orange,
-            loading: Get.find<SettingsController>().isImporting,
-            onTap: ctrl.importDatabase,
-          ),
-        ),
-        const SizedBox(width: 12),
-        Expanded(
-          child: _actionCard(
-            icon: Icons.table_chart_rounded,
-            emoji: '📊',
-            title: 'Export CSV',
-            sub: 'Export sales data as CSV\nOpen in Excel or Sheets',
-            color: AppColors.green,
-            loading: Get.find<SettingsController>().isExporting,
-            onTap: ctrl.exportCSV,
-          ),
-        ),
-      ]),
-      const SizedBox(height: 12),
-
-      // What's included
-      Container(
-        padding: const EdgeInsets.all(14),
-        decoration: BoxDecoration(
-          color: AppColors.primary.withOpacity(0.05),
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: AppColors.primary.withOpacity(0.2)),
-        ),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text('Backup includes:',
-              style: TextStyle(
-                  color: C.text, fontSize: 12, fontWeight: FontWeight.w600)),
-          const SizedBox(height: 8),
-          Wrap(
-              spacing: 8,
-              runSpacing: 6,
-              children: [
-                '👥 Customers',
-                '📦 Products',
-                '🗂 Categories',
-                '📒 Kata Records',
-                '🧾 Expenses',
-                '💰 Transactions',
-                '⚙️ Settings',
-              ]
-                  .map((label) => Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 8, vertical: 4),
-                        decoration: BoxDecoration(
-                          color: C.card,
-                          borderRadius: BorderRadius.circular(6),
-                          border: Border.all(color: C.cardBorder),
-                        ),
-                        child: Text(label,
-                            style: TextStyle(color: C.textSub, fontSize: 11)),
-                      ))
-                  .toList()),
-        ]),
-      ),
+      // Full backup, automatic backup, USB copy and restore
+      const BackupPanel(),
       const SizedBox(height: 16),
 
       // Danger zone
@@ -772,7 +664,7 @@ class _DataBackupSection extends StatelessWidget {
           const SizedBox(height: 10),
           Text(
             'Permanently delete all data. This cannot be undone. '
-            'Please export a backup before proceeding.',
+            'Press "Back up now" before proceeding.',
             style: TextStyle(color: C.textSub, fontSize: 12),
           ),
           const SizedBox(height: 12),

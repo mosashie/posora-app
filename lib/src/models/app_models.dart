@@ -529,6 +529,27 @@ class SaleModel {
     this.userName = '',
   });
 
+  /// Same sale with another invoice number (used when two PCs picked the
+  /// same number at the same moment — see SaleDao.completeSale).
+  SaleModel withInvoiceNo(String no) => SaleModel(
+        id: id,
+        invoiceNo: no,
+        customerId: customerId,
+        subtotal: subtotal,
+        discountPct: discountPct,
+        discountAmount: discountAmount,
+        taxPct: taxPct,
+        taxAmount: taxAmount,
+        total: total,
+        cashReceived: cashReceived,
+        change: change,
+        paymentMethod: paymentMethod,
+        note: note,
+        createdAt: createdAt,
+        userId: userId,
+        userName: userName,
+      );
+
   Map<String, dynamic> toMap() => {
         'id': id,
         'invoice_no': invoiceNo,
