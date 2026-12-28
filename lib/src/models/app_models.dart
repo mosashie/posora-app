@@ -194,6 +194,9 @@ class ProductModel {
   final String gender;
   final String sku;
 
+  /// 8-digit code shared by every colour / size of one article (shoe stores).
+  final String articleCode;
+
   const ProductModel({
     required this.id,
     required this.name,
@@ -215,6 +218,7 @@ class ProductModel {
     this.brand = '',
     this.gender = '',
     this.sku = '',
+    this.articleCode = '',
   });
 
   bool get hasVariantInfo =>
@@ -287,6 +291,7 @@ class ProductModel {
     String? brand,
     String? gender,
     String? sku,
+    String? articleCode,
   }) =>
       ProductModel(
         id: id,
@@ -309,6 +314,7 @@ class ProductModel {
         brand: brand ?? this.brand,
         gender: gender ?? this.gender,
         sku: sku ?? this.sku,
+        articleCode: articleCode ?? this.articleCode,
       );
 
   Map<String, dynamic> toMap() => {
@@ -332,6 +338,7 @@ class ProductModel {
         'brand': brand,
         'gender': gender,
         'sku': sku,
+        'article_code': articleCode,
       };
 
   factory ProductModel.fromMap(Map<String, dynamic> m) => ProductModel(
@@ -357,6 +364,7 @@ class ProductModel {
         brand: m['brand'] as String? ?? '',
         gender: m['gender'] as String? ?? '',
         sku: m['sku'] as String? ?? '',
+        articleCode: m['article_code'] as String? ?? '',
       );
 }
 

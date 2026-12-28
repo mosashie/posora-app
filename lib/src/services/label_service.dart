@@ -9,6 +9,7 @@
 // One barcode can be printed many times: each LabelItem has a [copies]
 // count.
 
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
@@ -22,7 +23,9 @@ import 'package:path_provider/path_provider.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
+import 'package:sqflite/sqflite.dart' show ConflictAlgorithm;
 
+import 'package:posora/db/database_helper.dart';
 import 'package:posora/src/controllers/settings_controller.dart';
 import 'package:posora/src/utils/barcode_utils.dart';
 
@@ -37,6 +40,27 @@ enum LabelLayout {
   final double heightMm;
   final bool isSheet;
   const LabelLayout(this.label, this.widthMm, this.heightMm, this.isSheet);
+}
+
+/// The label designs the user can pick from when printing.
+enum LabelDesign {
+  simple('Simple', 'Name, price and barcode'),
+  standard('Standard', 'Barcode with number, article, colour, price, size'),
+  sticker('Shoe-box sticker', 'Store name, short barcode, big size'),
+  bigArticle('Big article', 'Article number in big letters'),
+  priceFirst('Price first', 'Big price with the size beside it'),
+  sizeBadge('Size badge', 'Size in a black box'),
+  minimal('Minimal', 'Article, barcode and price only'),
+  lines('Lines', 'Rows separated by thin lines'),
+  boxed('Boxed', 'Border with a black header band'),
+  priceTag('Price tag', 'Price in a black tag, size in a box'),
+  colourBand('Colour band', 'Black band with colour and size'),
+  compact('Compact', 'For small labels: three tight rows'),
+  centered('Centered', 'Everything centered in a stack');
+
+  final String label;
+  final String hint;
+  const LabelDesign(this.label, this.hint);
 }
 
 /// The real size used to draw one label (a preset, or the custom size).
@@ -68,6 +92,27 @@ class LabelItem {
   });
 
   bool get isVariant => article.isNotEmpty || color.isNotEmpty || size.isNotEmpty;
+
+  /// A made-up shoe for the design gallery.
+  factory LabelItem.sample() => const LabelItem(
+      name: 'Sample Shoe',
+      price: 2799,
+      unit: 'pcs',
+      barcode: '28703882-GY-42',
+      article: 'A-501',
+      color: 'Grey',
+      size: '42');
+
+  /// The same item, one copy (for the design previews).
+  LabelItem single() => LabelItem(
+      name: name,
+      price: price,
+      unit: unit,
+      barcode: barcode,
+      copies: 1,
+      article: article,
+      color: color,
+      size: size);
 }
 
 class LabelService {
@@ -110,153 +155,523 @@ class LabelService {
     }
   }
 
+  // ── Label designs ────────────────────────────────────────────────────────
+
+  /// Design used when the user has not picked one yet.
+  LabelDesign get defaultDesign =>
+      _isVariantStore ? LabelDesign.standard : LabelDesign.simple;
+
+  LabelDesign? _picked;
+
+  /// The design the print dialogs start with (last choice, or the default).
+  LabelDesign get currentDesign => _picked ?? defaultDesign;
+
+  static const _designKey = 'label_design';
+
+  Future<void> loadDesign() async {
+    await _loadDefaults();
+    try {
+      final db = await DatabaseHelper.instance.database;
+      final rows = await db.query('app_kv',
+          columns: ['value'], where: 'key = ?', whereArgs: [_designKey], limit: 1);
+      if (rows.isEmpty) return;
+      final name = (rows.first['value'] as String?) ?? '';
+      for (final d in LabelDesign.values) {
+        if (d.name == name) _picked = d;
+      }
+    } catch (e) {
+      debugPrint('[labels] load design failed: $e');
+    }
+  }
+
+  Future<void> setDesign(LabelDesign d) async {
+    _picked = d;
+    try {
+      final db = await DatabaseHelper.instance.database;
+      await db.insert('app_kv', {'key': _designKey, 'value': d.name},
+          conflictAlgorithm: ConflictAlgorithm.replace);
+    } catch (e) {
+      debugPrint('[labels] save design failed: $e');
+    }
+  }
+
+  // ── Defaults chosen in Settings → Barcodes & Labels ──────────────────────
+
+  LabelLayout defaultLayout = LabelLayout.roll50x30;
+  bool defaultShowPrice = true;
+  bool defaultShowStore = true;
+  static const _defaultsKey = 'label_defaults';
+
+  Future<void> _loadDefaults() async {
+    try {
+      final db = await DatabaseHelper.instance.database;
+      final rows = await db.query('app_kv',
+          columns: ['value'], where: 'key = ?', whereArgs: [_defaultsKey], limit: 1);
+      if (rows.isEmpty) return;
+      final j = jsonDecode((rows.first['value'] as String?) ?? '{}')
+          as Map<String, dynamic>;
+      for (final l in LabelLayout.values) {
+        if (l.name == j['layout'] && l != LabelLayout.custom) defaultLayout = l;
+      }
+      defaultShowPrice = j['showPrice'] != false;
+      defaultShowStore = j['showStore'] != false;
+    } catch (e) {
+      debugPrint('[labels] load defaults failed: $e');
+    }
+  }
+
+  Future<void> saveDefaults(
+      {LabelLayout? layout, bool? showPrice, bool? showStore}) async {
+    if (layout != null) defaultLayout = layout;
+    if (showPrice != null) defaultShowPrice = showPrice;
+    if (showStore != null) defaultShowStore = showStore;
+    try {
+      final db = await DatabaseHelper.instance.database;
+      await db.insert(
+          'app_kv',
+          {
+            'key': _defaultsKey,
+            'value': jsonEncode({
+              'layout': defaultLayout.name,
+              'showPrice': defaultShowPrice,
+              'showStore': defaultShowStore,
+            })
+          },
+          conflictAlgorithm: ConflictAlgorithm.replace);
+    } catch (e) {
+      debugPrint('[labels] save defaults failed: $e');
+    }
+  }
+
+  // ── Design previews (Settings gallery) ───────────────────────────────────
+
+  final Map<String, Uint8List> _previewCache = {};
+
+  /// A PNG of one design with a sample shoe. Cached, so the gallery opens
+  /// instantly the second time.
+  Future<Uint8List> designPreview(LabelDesign d, LayoutChoice choice) async {
+    final spec = _specFor(choice.layout, choice.customWidthMm, choice.customHeightMm);
+    final key = '${d.name}|${spec.widthMm}x${spec.heightMm}|'
+        '${choice.showPrice}|${choice.showStore}|$_storeName';
+    final hit = _previewCache[key];
+    if (hit != null) return hit;
+    Uint8List png = Uint8List(0);
+    try {
+      final bytes = await buildBytes(
+        items: [LabelItem.sample()],
+        choice: LayoutChoice(
+          layout: LabelLayout.custom, // one label, never an A4 sheet
+          customWidthMm: spec.widthMm,
+          customHeightMm: spec.heightMm,
+          showPrice: choice.showPrice,
+          showStore: choice.showStore,
+          design: d,
+        ),
+      );
+      await for (final page in Printing.raster(bytes, pages: [0], dpi: 140)) {
+        png = await page.toPng();
+        break;
+      }
+      if (png.isNotEmpty) _previewCache[key] = png;
+    } catch (e) {
+      debugPrint('[labels] preview of ${d.name} failed: $e');
+    }
+    return png;
+  }
+
+  LabelSpec _specFor(LabelLayout layout, double? w, double? h) =>
+      layout == LabelLayout.custom
+          ? LabelSpec((w ?? 50).clamp(20, 200).toDouble(),
+              (h ?? 30).clamp(15, 200).toDouble(), false)
+          : LabelSpec(layout.widthMm, layout.heightMm, layout.isSheet);
+
+  // small building blocks (all text sizes are MAXIMUMS: a FittedBox shrinks
+  // them so nothing can ever overflow the label)
+
+  pw.Widget _fit(pw.Widget child, {pw.Alignment align = pw.Alignment.center}) =>
+      pw.FittedBox(fit: pw.BoxFit.scaleDown, alignment: align, child: child);
+
+  pw.Widget _txt(String t, double size, {bool bold = false, PdfColor? color}) =>
+      pw.Text(t,
+          maxLines: 1,
+          style: pw.TextStyle(
+              fontSize: size,
+              fontWeight: bold ? pw.FontWeight.bold : pw.FontWeight.normal,
+              color: color ?? PdfColors.black));
+
+  pw.Widget _ex(int flex, pw.Widget child) =>
+      pw.Expanded(flex: flex, child: child);
+
+  /// "left ........ right" on one row; either side may be empty.
+  pw.Widget _pair(
+    String l,
+    String r, {
+    required double lSize,
+    required double rSize,
+    bool lBold = false,
+    bool rBold = true,
+    int lf = 3,
+    int rf = 2,
+    PdfColor? color,
+  }) {
+    final kids = <pw.Widget>[];
+    if (l.isNotEmpty) {
+      kids.add(pw.Expanded(
+          flex: r.isEmpty ? 1 : lf,
+          child: _fit(_txt(l, lSize, bold: lBold, color: color),
+              align: pw.Alignment.centerLeft)));
+    }
+    if (r.isNotEmpty) {
+      kids.add(pw.Expanded(
+          flex: l.isEmpty ? 1 : rf,
+          child: _fit(_txt(r, rSize, bold: rBold, color: color),
+              align: pw.Alignment.centerRight)));
+    }
+    if (kids.isEmpty) return pw.SizedBox();
+    return pw.Row(
+        crossAxisAlignment: pw.CrossAxisAlignment.center, children: kids);
+  }
+
+  bool _canDraw(Barcode bc, String data) {
+    try {
+      bc.make(data, width: 100, height: 40).toList();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// The barcode, with its number printed underneath (digits = true).
+  pw.Widget _bars(LabelItem it, double s,
+      {bool digits = true, double hPad = 1.5}) {
+    final code = it.barcode.trim();
+    if (code.isEmpty) return pw.SizedBox();
+    final bc = BarcodeUtils.isValidEan13(code) ? Barcode.ean13() : Barcode.code128();
+    if (!_canDraw(bc, code)) {
+      return pw.Center(child: _fit(_txt(code, 9 * s)));
+    }
+    return pw.Padding(
+      padding: pw.EdgeInsets.symmetric(horizontal: hPad * s * _mm),
+      child: pw.BarcodeWidget(
+        barcode: bc,
+        data: code,
+        drawText: digits,
+        textStyle: pw.TextStyle(fontSize: 6.5 * s),
+        textPadding: 0.6 * s,
+      ),
+    );
+  }
+
+  pw.Widget _frame(LabelSpec layout, double s, pw.Widget child,
+          {double padH = 2.2, double padV = 1.3}) =>
+      pw.Container(
+        width: layout.widthMm * _mm,
+        height: layout.heightMm * _mm,
+        padding: pw.EdgeInsets.symmetric(
+            horizontal: padH * s * _mm, vertical: padV * s * _mm),
+        decoration: layout.isSheet
+            ? pw.BoxDecoration(
+                border: pw.Border.all(color: PdfColors.grey300, width: 0.3))
+            : null,
+        child: child,
+      );
+
+  pw.Widget _col(List<pw.Widget> kids) =>
+      pw.Column(crossAxisAlignment: pw.CrossAxisAlignment.stretch, children: kids);
+
   pw.Widget _label(
     LabelItem it,
     LabelSpec layout, {
     required bool showPrice,
     required bool showStore,
+    required LabelDesign design,
   }) {
-    final isEan = BarcodeUtils.isValidEan13(it.barcode);
-    final bc = isEan ? Barcode.ean13() : Barcode.code128();
-    final priceText = 'Rs ${it.price.toStringAsFixed(0)}'
-        '${it.unit != 'pcs' ? ' / ${it.unit}' : ''}';
+    final s = math
+        .min(layout.widthMm / 50, layout.heightMm / 30)
+        .clamp(0.5, 3.0)
+        .toDouble();
+    final art = it.article.trim().isNotEmpty ? it.article.trim() : it.name.trim();
+    final colour = it.color.trim().toUpperCase();
+    final size = it.size.trim();
+    final priceTxt = showPrice
+        ? 'RS ${it.price.toStringAsFixed(0)}'
+            '${it.unit != 'pcs' && it.unit.isNotEmpty ? ' / ${it.unit}' : ''}'
+        : '';
+    final store =
+        (showStore && _storeName.isNotEmpty) ? _storeName.toUpperCase() : '';
+    final white = PdfColors.white;
 
-    // ── Shoe / clothes label (like a printed shoe-box sticker) ──────────
-    //        STORE NAME            (bold, fills the width)
-    //     |||||||||||||||||        (small, wide barcode — no digits under it)
-    //   ARTICLE-CODE      COLOUR   (colour bold)
-    //   RS 2799               5    (price bold, size big)
-    // Everything scales with the label size (50 x 30 mm is the base).
-    if (it.isVariant || _isVariantStore) {
-      final s = math
-          .min(layout.widthMm / 50, layout.heightMm / 30)
-          .clamp(0.5, 3.0)
-          .toDouble();
-      final articleText = it.article.isNotEmpty ? it.article : it.name;
-      final storeLine = showStore && _storeName.isNotEmpty;
-      return pw.Container(
-        width: layout.widthMm * _mm,
-        height: layout.heightMm * _mm,
-        padding: pw.EdgeInsets.symmetric(
-            horizontal: 2.2 * s * _mm, vertical: 1.4 * s * _mm),
-        decoration: layout.isSheet
-            ? pw.BoxDecoration(
-                border: pw.Border.all(color: PdfColors.grey300, width: 0.3))
-            : null,
-        child: pw.Column(
-          crossAxisAlignment: pw.CrossAxisAlignment.stretch,
-          mainAxisAlignment: pw.MainAxisAlignment.spaceEvenly,
-          children: [
-            if (storeLine)
-              pw.FittedBox(
-                fit: pw.BoxFit.scaleDown,
-                child: pw.Text(_storeName.toUpperCase(),
-                    maxLines: 1,
-                    style: pw.TextStyle(
-                        fontSize: 9.5 * s, fontWeight: pw.FontWeight.bold)),
-              ),
-            pw.Padding(
-              padding: pw.EdgeInsets.symmetric(horizontal: 2.5 * s * _mm),
-              child: pw.SizedBox(
-                height: 6.5 * s * _mm,
-                child: pw.BarcodeWidget(
-                  barcode: bc,
-                  data: it.barcode,
-                  drawText: false,
-                ),
-              ),
-            ),
-            pw.Row(
-              crossAxisAlignment: pw.CrossAxisAlignment.end,
-              children: [
-                pw.Expanded(
-                  child: pw.Text(articleText,
-                      maxLines: 1,
-                      style: pw.TextStyle(fontSize: 7.5 * s)),
-                ),
-                if (it.color.isNotEmpty)
-                  pw.Padding(
-                    padding: pw.EdgeInsets.only(left: 1.5 * s * _mm),
-                    child: pw.Text(it.color.toUpperCase(),
-                        maxLines: 1,
-                        style: pw.TextStyle(
-                            fontSize: 10.5 * s,
-                            fontWeight: pw.FontWeight.bold)),
-                  ),
+    switch (design) {
+      // ── 1 ── name, price and barcode (the old general-store label)
+      case LabelDesign.simple:
+        return _frame(
+            layout,
+            s,
+            _col([
+              if (store.isNotEmpty) _ex(2, _fit(_txt(store, 6 * s))),
+              _ex(3, _fit(_txt(it.name.trim().isEmpty ? art : it.name.trim(), 9 * s, bold: true))),
+              if (priceTxt.isNotEmpty)
+                _ex(3, _fit(_txt(priceTxt, 10 * s, bold: true))),
+              _ex(9, _bars(it, s)),
+            ]),
+            padH: 2, padV: 1.2);
+
+      // ── 2 ── barcode with its number, article, colour, price, size
+      case LabelDesign.standard:
+        return _frame(
+            layout,
+            s,
+            _col([
+              if (store.isNotEmpty) _ex(2, _fit(_txt(store, 8 * s, bold: true))),
+              _ex(8, _bars(it, s)),
+              _ex(4, _pair(art, colour, lSize: 14 * s, lBold: true, rSize: 12 * s)),
+              _ex(4, _pair(priceTxt, size, lSize: 12 * s, lBold: true, rSize: 18 * s)),
+            ]));
+
+      // ── 3 ── like the printed shoe-box sticker
+      case LabelDesign.sticker:
+        return _frame(
+            layout,
+            s,
+            _col([
+              if (store.isNotEmpty) _ex(2, _fit(_txt(store, 9.5 * s, bold: true))),
+              _ex(6, _bars(it, s, digits: false, hPad: 2.5)),
+              _ex(3, _pair(art, colour, lSize: 7.5 * s, rSize: 10.5 * s)),
+              _ex(4, _pair(priceTxt, size, lSize: 10.5 * s, lBold: true, rSize: 17 * s)),
+            ]));
+
+      // ── 4 ── article number in big letters
+      case LabelDesign.bigArticle:
+        return _frame(
+            layout,
+            s,
+            _col([
+              if (store.isNotEmpty) _ex(2, _fit(_txt(store, 7 * s))),
+              _ex(6, _fit(_txt(art, 24 * s, bold: true))),
+              _ex(4, _pair(colour, size, lSize: 13 * s, lBold: true, rSize: 13 * s, lf: 1, rf: 1)),
+              _ex(7, _bars(it, s)),
+              if (priceTxt.isNotEmpty)
+                _ex(4, _fit(_txt(priceTxt, 14 * s, bold: true))),
+            ]));
+
+      // ── 5 ── big price first, size beside it
+      case LabelDesign.priceFirst:
+        return _frame(
+            layout,
+            s,
+            _col([
+              if (store.isNotEmpty) _ex(2, _fit(_txt(store, 7 * s))),
+              _ex(7, _pair(priceTxt, size, lSize: 26 * s, lBold: true, rSize: 22 * s, lf: 3, rf: 2)),
+              _ex(4, _pair(art, colour, lSize: 11 * s, lBold: true, rSize: 11 * s)),
+              _ex(7, _bars(it, s)),
+            ]));
+
+      // ── 6 ── size in a black box on the left
+      case LabelDesign.sizeBadge:
+        return _frame(
+            layout,
+            s,
+            _col([
+              _ex(
+                  12,
+                  pw.Row(
+                      crossAxisAlignment: pw.CrossAxisAlignment.stretch,
+                      children: [
+                        if (size.isNotEmpty)
+                          pw.Expanded(
+                              flex: 2,
+                              child: pw.Container(
+                                  alignment: pw.Alignment.center,
+                                  padding: pw.EdgeInsets.all(0.8 * s * _mm),
+                                  decoration: pw.BoxDecoration(
+                                      color: PdfColors.black,
+                                      borderRadius: pw.BorderRadius.all(
+                                          pw.Radius.circular(1.2 * s * _mm))),
+                                  child: _fit(_txt(size, 28 * s,
+                                      bold: true, color: white)))),
+                        if (size.isNotEmpty) pw.SizedBox(width: 1.8 * s * _mm),
+                        pw.Expanded(
+                            flex: 5,
+                            child: _col([
+                              _ex(4, _fit(_txt(art, 14 * s, bold: true), align: pw.Alignment.centerLeft)),
+                              if (colour.isNotEmpty)
+                                _ex(3, _fit(_txt(colour, 12 * s, bold: true), align: pw.Alignment.centerLeft)),
+                              if (priceTxt.isNotEmpty)
+                                _ex(3, _fit(_txt(priceTxt, 12 * s, bold: true), align: pw.Alignment.centerLeft)),
+                            ])),
+                      ])),
+              pw.SizedBox(height: 0.8 * s * _mm),
+              _ex(8, _bars(it, s)),
+            ]));
+
+      // ── 7 ── article, barcode and price only
+      case LabelDesign.minimal:
+        return _frame(
+            layout,
+            s,
+            _col([
+              _ex(3, _fit(_txt(art, 9 * s))),
+              _ex(11, _bars(it, s)),
+              if (priceTxt.isNotEmpty)
+                _ex(5, _fit(_txt(priceTxt, 15 * s, bold: true))),
+            ]));
+
+      // ── 8 ── rows separated by thin lines
+      case LabelDesign.lines:
+        final line = pw.Divider(height: 1.6 * s, thickness: 0.4, color: PdfColors.grey700);
+        return _frame(
+            layout,
+            s,
+            _col([
+              if (store.isNotEmpty) ...[
+                _ex(2, _fit(_txt(store, 8 * s, bold: true))),
+                line,
               ],
-            ),
-            pw.Row(
-              crossAxisAlignment: pw.CrossAxisAlignment.end,
-              children: [
-                pw.Expanded(
-                  child: showPrice
-                      ? pw.Text('RS ${it.price.toStringAsFixed(0)}',
-                          maxLines: 1,
-                          style: pw.TextStyle(
-                              fontSize: 10.5 * s,
-                              fontWeight: pw.FontWeight.bold))
-                      : pw.SizedBox(),
-                ),
-                if (it.size.isNotEmpty)
-                  pw.ConstrainedBox(
-                    constraints: pw.BoxConstraints(
-                        maxWidth: layout.widthMm * 0.3 * _mm),
-                    child: pw.FittedBox(
-                      fit: pw.BoxFit.scaleDown,
-                      child: pw.Text(it.size,
-                          maxLines: 1,
-                          style: pw.TextStyle(
-                              fontSize: 17 * s,
-                              fontWeight: pw.FontWeight.bold)),
-                    ),
-                  ),
-              ],
-            ),
-          ],
-        ),
-      );
+              _ex(4, _pair(art, colour, lSize: 13 * s, lBold: true, rSize: 12 * s)),
+              line,
+              _ex(8, _bars(it, s)),
+              line,
+              _ex(4, _pair(priceTxt, size, lSize: 12 * s, lBold: true, rSize: 16 * s)),
+            ]));
+
+      // ── 9 ── border with a black header band
+      case LabelDesign.boxed:
+        return _frame(
+            layout,
+            s,
+            pw.Column(
+                crossAxisAlignment: pw.CrossAxisAlignment.stretch,
+                children: [
+                  pw.Expanded(
+                      child: pw.Container(
+                          decoration: pw.BoxDecoration(
+                              border: pw.Border.all(
+                                  color: PdfColors.black, width: 0.9)),
+                          child: _col([
+                            _ex(
+                                4,
+                                pw.Container(
+                                    color: PdfColors.black,
+                                    padding: pw.EdgeInsets.symmetric(
+                                        horizontal: 1.5 * s * _mm,
+                                        vertical: 0.3 * s * _mm),
+                                    child: _pair(art, colour,
+                                        lSize: 13 * s,
+                                        lBold: true,
+                                        rSize: 12 * s,
+                                        color: white))),
+                            _ex(8, _bars(it, s)),
+                            _ex(
+                                4,
+                                pw.Padding(
+                                    padding: pw.EdgeInsets.symmetric(
+                                        horizontal: 1.5 * s * _mm),
+                                    child: _pair(priceTxt, size,
+                                        lSize: 12 * s,
+                                        lBold: true,
+                                        rSize: 16 * s))),
+                          ]))),
+                ]),
+            padH: 1, padV: 0.8);
+
+      // ── 10 ── price in a black tag, size in an outlined box
+      case LabelDesign.priceTag:
+        return _frame(
+            layout,
+            s,
+            _col([
+              _ex(
+                  7,
+                  pw.Row(
+                      crossAxisAlignment: pw.CrossAxisAlignment.stretch,
+                      children: [
+                        if (priceTxt.isNotEmpty)
+                          pw.Expanded(
+                              flex: 3,
+                              child: pw.Container(
+                                  alignment: pw.Alignment.center,
+                                  padding: pw.EdgeInsets.symmetric(
+                                      horizontal: 1.2 * s * _mm),
+                                  decoration: pw.BoxDecoration(
+                                      color: PdfColors.black,
+                                      borderRadius: pw.BorderRadius.all(
+                                          pw.Radius.circular(1.5 * s * _mm))),
+                                  child: _fit(_txt(priceTxt, 20 * s,
+                                      bold: true, color: white)))),
+                        if (priceTxt.isNotEmpty && size.isNotEmpty)
+                          pw.SizedBox(width: 1.5 * s * _mm),
+                        if (size.isNotEmpty)
+                          pw.Expanded(
+                              flex: 2,
+                              child: pw.Container(
+                                  alignment: pw.Alignment.center,
+                                  padding: pw.EdgeInsets.all(0.6 * s * _mm),
+                                  decoration: pw.BoxDecoration(
+                                      border: pw.Border.all(
+                                          color: PdfColors.black, width: 1),
+                                      borderRadius: pw.BorderRadius.all(
+                                          pw.Radius.circular(1.5 * s * _mm))),
+                                  child: _fit(_txt(size, 22 * s, bold: true)))),
+                      ])),
+              pw.SizedBox(height: 0.6 * s * _mm),
+              _ex(4, _pair(art, colour, lSize: 12 * s, lBold: true, rSize: 12 * s)),
+              _ex(8, _bars(it, s)),
+            ]));
+
+      // ── 11 ── black band with colour and size
+      case LabelDesign.colourBand:
+        return _frame(
+            layout,
+            s,
+            _col([
+              if (colour.isNotEmpty || size.isNotEmpty)
+                _ex(
+                    4,
+                    pw.Container(
+                        color: PdfColors.black,
+                        padding: pw.EdgeInsets.symmetric(
+                            horizontal: 1.6 * s * _mm, vertical: 0.3 * s * _mm),
+                        child: _pair(colour, size,
+                            lSize: 14 * s,
+                            lBold: true,
+                            rSize: 14 * s,
+                            lf: 3,
+                            rf: 2,
+                            color: white))),
+              _ex(5, _fit(_txt(art, 16 * s, bold: true))),
+              _ex(8, _bars(it, s)),
+              if (priceTxt.isNotEmpty)
+                _ex(4, _fit(_txt(priceTxt, 14 * s, bold: true))),
+            ]),
+            padH: 1.4, padV: 1);
+
+      // ── 12 ── for small labels: three tight rows
+      case LabelDesign.compact:
+        return _frame(
+            layout,
+            s,
+            _col([
+              _ex(4, _pair(art, size, lSize: 12 * s, lBold: true, rSize: 14 * s)),
+              _ex(3, _pair(colour, priceTxt, lSize: 10 * s, lBold: true, rSize: 11 * s, lf: 1, rf: 1)),
+              _ex(9, _bars(it, s)),
+            ]),
+            padH: 1.6, padV: 1);
+
+      // ── 13 ── everything centered
+      case LabelDesign.centered:
+        final line2 = [colour, size].where((e) => e.isNotEmpty).join('   •   ');
+        return _frame(
+            layout,
+            s,
+            _col([
+              if (store.isNotEmpty) _ex(2, _fit(_txt(store, 7 * s))),
+              _ex(4, _fit(_txt(art, 15 * s, bold: true))),
+              if (line2.isNotEmpty) _ex(4, _fit(_txt(line2, 13 * s, bold: true))),
+              _ex(7, _bars(it, s)),
+              if (priceTxt.isNotEmpty)
+                _ex(4, _fit(_txt(priceTxt, 14 * s, bold: true))),
+            ]));
     }
-
-    return pw.Container(
-      width: layout.widthMm * _mm,
-      height: layout.heightMm * _mm,
-      padding: pw.EdgeInsets.symmetric(horizontal: 2 * _mm, vertical: 1.2 * _mm),
-      decoration: layout.isSheet
-          ? pw.BoxDecoration(
-              border: pw.Border.all(color: PdfColors.grey300, width: 0.3))
-          : null,
-      child: pw.Column(
-        crossAxisAlignment: pw.CrossAxisAlignment.center,
-        children: [
-          if (showStore && _storeName.isNotEmpty)
-            pw.Text(_storeName,
-                maxLines: 1,
-                style: const pw.TextStyle(fontSize: 6, color: PdfColors.grey700)),
-          pw.Text(it.name,
-              maxLines: 1,
-              textAlign: pw.TextAlign.center,
-              style: pw.TextStyle(
-                  fontSize: 8,
-                  fontWeight: pw.FontWeight.bold)),
-          if (showPrice)
-            pw.Text(priceText,
-                maxLines: 1,
-                style: pw.TextStyle(
-                    fontSize: 9, fontWeight: pw.FontWeight.bold)),
-          pw.Expanded(
-            child: pw.Padding(
-              padding: pw.EdgeInsets.only(top: 0.8 * _mm),
-              child: pw.BarcodeWidget(
-                barcode: bc,
-                data: it.barcode,
-                drawText: true,
-                textStyle: const pw.TextStyle(fontSize: 7),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
   }
 
   Future<pw.Document> build({
@@ -266,12 +681,11 @@ class LabelService {
     bool showStore = true,
     double? customWidthMm,
     double? customHeightMm,
+    LabelDesign? design,
   }) async {
     await _loadFonts();
-    final spec = layout == LabelLayout.custom
-        ? LabelSpec((customWidthMm ?? 50).clamp(20, 200).toDouble(),
-            (customHeightMm ?? 30).clamp(15, 200).toDouble(), false)
-        : LabelSpec(layout.widthMm, layout.heightMm, layout.isSheet);
+    final spec = _specFor(layout, customWidthMm, customHeightMm);
+    final dsg = design ?? currentDesign;
     final doc = (_regular != null && _bold != null)
         ? pw.Document(
             theme: pw.ThemeData.withFont(base: _regular!, bold: _bold!))
@@ -290,7 +704,8 @@ class LabelService {
         build: (_) => [
           pw.Wrap(children: [
             for (final it in labels)
-              _label(it, spec, showPrice: showPrice, showStore: showStore),
+              _label(it, spec,
+                  showPrice: showPrice, showStore: showStore, design: dsg),
           ]),
         ],
       ));
@@ -302,8 +717,8 @@ class LabelService {
         doc.addPage(pw.Page(
           pageFormat: fmt,
           margin: pw.EdgeInsets.zero,
-          build: (_) =>
-              _label(it, spec, showPrice: showPrice, showStore: showStore),
+          build: (_) => _label(it, spec,
+              showPrice: showPrice, showStore: showStore, design: dsg),
         ));
       }
     }
@@ -322,6 +737,7 @@ class LabelService {
       showStore: choice.showStore,
       customWidthMm: choice.customWidthMm,
       customHeightMm: choice.customHeightMm,
+      design: choice.design,
     );
     return doc.save();
   }
@@ -340,6 +756,7 @@ class LabelService {
         showStore: choice.showStore,
         customWidthMm: choice.customWidthMm,
         customHeightMm: choice.customHeightMm,
+        design: choice.design,
       );
       final bytes = await doc.save();
 
@@ -372,6 +789,7 @@ class LabelService {
         showStore: choice.showStore,
         customWidthMm: choice.customWidthMm,
         customHeightMm: choice.customHeightMm,
+        design: choice.design,
       );
       final bytes = await doc.save();
       if (Platform.isWindows || Platform.isMacOS || Platform.isLinux) {
@@ -422,11 +840,15 @@ class LayoutChoice {
   final bool showStore;
   final double? customWidthMm;
   final double? customHeightMm;
+
+  /// null = the design saved as the shop's last choice.
+  final LabelDesign? design;
   const LayoutChoice({
     required this.layout,
     this.showPrice = true,
     this.showStore = true,
     this.customWidthMm,
     this.customHeightMm,
+    this.design,
   });
 }

@@ -1,9 +1,13 @@
 import 'dart:async';
 import 'package:get/get.dart';
 import 'package:flutter/material.dart';
+import 'package:posora/db/barcode_dao.dart';
+import 'package:posora/db/database_helper.dart';
 import 'package:posora/db/database_services.dart';
 import 'package:posora/src/controllers/pos_controller.dart';
 import 'package:posora/src/models/app_models.dart';
+import 'package:posora/src/services/colour_code_service.dart';
+import 'package:posora/src/utils/article_barcode.dart';
 import 'package:posora/src/utils/barcode_utils.dart';
 import 'package:posora/utils/utils.dart';
 
@@ -82,6 +86,7 @@ class ProductsController extends GetxController {
 
   Future<void> addProduct(ProductModel p) async {
     await _db.saveProduct(p);
+    ColourCodeService.instance.ensure(p.color);
     products.add(p);
     _refreshPos();
     _snack('✅ Added', '"${p.name}" added');
@@ -93,8 +98,22 @@ class ProductsController extends GetxController {
       ProductModel base, List<String> sizes) async {
     final used = _usedBarcodes();
     final out = <ProductModel>[];
+    // Shoe-type article → new format 12341234-GY-31 (one article code for
+    // all sizes). No article → the old in-store EAN-13.
+    final hasArticle = base.article.trim().isNotEmpty;
+    var articleCode = '';
+    final colours = ColourCodeService.instance.snapshot;
+    if (hasArticle) {
+      articleCode =
+          await BarcodeDao.instance.articleCodeForText(base.article);
+      final db = await DatabaseHelper.instance.database;
+      used.addAll(await BarcodeDao.instance.usedBarcodes(db));
+    }
     for (final s in sizes) {
-      final code = BarcodeUtils.generateEan13(used);
+      final code = hasArticle
+          ? ArticleBarcode.unique(
+              ArticleBarcode.build(articleCode, base.color, s, colours), used)
+          : BarcodeUtils.generateEan13(used);
       used.add(code);
       final p = base.copyWith(size: s, barcode: code);
       final named = ProductModel(
@@ -115,11 +134,13 @@ class ProductsController extends GetxController {
         article: p.article,
         color: p.color,
         size: s,
+        articleCode: articleCode,
       );
       await _db.saveProduct(named);
       products.add(named);
       out.add(named);
     }
+    ColourCodeService.instance.ensure(base.color);
     _refreshPos();
     _snack('✅ Added', '${out.length} sizes added (each has its own barcode)');
     return out;
@@ -135,6 +156,7 @@ class ProductsController extends GetxController {
 
   Future<void> updateProduct(ProductModel updated) async {
     await _db.updateProduct(updated);
+    ColourCodeService.instance.ensure(updated.color);
     final idx = products.indexWhere((p) => p.id == updated.id);
     if (idx != -1) {
       products[idx] = updated;
@@ -155,6 +177,26 @@ class ProductsController extends GetxController {
   String newUniqueBarcode({String? exceptId}) =>
       BarcodeUtils.generateEan13(_usedBarcodes(exceptId: exceptId));
 
+  /// New-format barcode for one size + colour of an article:  12341234-GY-31.
+  /// Every colour and size of the same article gets the same first part.
+  Future<String> newVariantBarcode({
+    required String article,
+    required String color,
+    required String size,
+    String? exceptId,
+  }) async {
+    final db = await DatabaseHelper.instance.database;
+    final articleCode = await BarcodeDao.instance.articleCodeForText(article);
+    final used = await BarcodeDao.instance.usedBarcodes(db);
+    if (exceptId != null) {
+      final own = products.firstWhereOrNull((p) => p.id == exceptId);
+      if (own != null) used.remove(own.barcode);
+    }
+    final base = ArticleBarcode.build(
+        articleCode, color, size, ColourCodeService.instance.snapshot);
+    return ArticleBarcode.unique(base, used);
+  }
+
   /// Name of the OTHER product already using [code], or null if it's free.
   String? barcodeOwner(String code, {String? exceptId}) => products
       .firstWhereOrNull((p) => p.id != exceptId && p.barcode == code)
@@ -163,8 +205,11 @@ class ProductsController extends GetxController {
   /// Gives [p] a barcode (and saves it) if it has none. Returns the product.
   Future<ProductModel> ensureBarcode(ProductModel p) async {
     if (p.barcode.isNotEmpty) return p;
-    final updated =
-        p.copyWith(barcode: newUniqueBarcode(exceptId: p.id));
+    final code = p.article.trim().isNotEmpty
+        ? await newVariantBarcode(
+            article: p.article, color: p.color, size: p.size, exceptId: p.id)
+        : newUniqueBarcode(exceptId: p.id);
+    final updated = p.copyWith(barcode: code);
     await _db.updateProduct(updated);
     final idx = products.indexWhere((x) => x.id == p.id);
     if (idx != -1) {
@@ -185,7 +230,10 @@ class ProductsController extends GetxController {
     }
     final used = _usedBarcodes();
     for (final p in missing) {
-      final code = BarcodeUtils.generateEan13(used);
+      final code = p.article.trim().isNotEmpty
+          ? await newVariantBarcode(
+              article: p.article, color: p.color, size: p.size, exceptId: p.id)
+          : BarcodeUtils.generateEan13(used);
       used.add(code);
       final updated = p.copyWith(barcode: code);
       await _db.updateProduct(updated);

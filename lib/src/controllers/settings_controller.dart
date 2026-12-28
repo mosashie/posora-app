@@ -4,6 +4,10 @@ import 'package:posora/db/database_services.dart';
 import 'package:posora/src/models/app_models.dart';
 import 'package:posora/src/services/store_logo_service.dart';
 import 'package:posora/src/services/price_code_service.dart';
+import 'package:posora/src/services/colour_code_service.dart';
+import 'package:posora/src/services/touch_mode_service.dart';
+import 'package:posora/src/services/shortcut_service.dart';
+import 'package:posora/src/services/label_service.dart';
 import 'package:posora/src/services/backup_service.dart';
 import 'package:posora/src/store/store_profile.dart';
 import 'package:posora/utils/utils.dart';
@@ -142,6 +146,10 @@ class SettingsController extends GetxController {
     // Shop logo for receipts (never blocks start-up).
     StoreLogoService.instance.load();
     PriceCodeService.instance.load();
+    ColourCodeService.instance.load();
+    TouchModeService.instance.load();
+    ShortcutService.instance.load();
+    LabelService.instance.loadDesign();
     BackupService.instance.startAuto();
 
     // Sync text controllers

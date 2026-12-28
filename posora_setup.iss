@@ -34,6 +34,9 @@ SolidCompression=yes
 WizardStyle=modern
 ArchitecturesInstallIn64BitMode=x64compatible
 UninstallDisplayIcon={app}\{#MyAppExeName}
+#if FileExists("windows\runner\resources\app_icon.ico")
+SetupIconFile=windows\runner\resources\app_icon.ico
+#endif
 ; Detects if Posora is currently running and asks to close it before
 ; installing/upgrading — critical for updates, since Windows can't
 ; overwrite a running .exe's files.

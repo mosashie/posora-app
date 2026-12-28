@@ -1,3 +1,4 @@
+import 'package:posora/db/staff_dao.dart';
 import 'dart:async';
 import 'dart:io';
 import 'package:path/path.dart' as p;
@@ -56,6 +57,7 @@ class DatabaseHelper {
     await _healProductsTable(db);
     await _ensureAuthTables(db);
     await _ensureAssetTables(db);
+    await StaffDao.ensureTables(db);
 
     // Safety net: create supplier tables if migration was missed
     await db.execute('''
@@ -214,7 +216,15 @@ class DatabaseHelper {
   /// Shoe / clothes products carry article no., colour and size.
   /// Added on open so old databases get the columns without a version bump.
   Future<void> _healProductsTable(Database db) async {
-    for (final col in const ['article', 'color', 'size', 'brand', 'gender', 'sku']) {
+    for (final col in const [
+      'article',
+      'color',
+      'size',
+      'brand',
+      'gender',
+      'sku',
+      'article_code'
+    ]) {
       try {
         await db.execute(
             "ALTER TABLE products ADD COLUMN $col TEXT NOT NULL DEFAULT ''");
@@ -223,6 +233,18 @@ class DatabaseHelper {
     try {
       await db.execute(
           'CREATE INDEX IF NOT EXISTS idx_products_variant ON products(article, color, size)');
+      await db.execute(
+          'CREATE INDEX IF NOT EXISTS idx_products_article_code ON products(article_code)');
+      // Extra barcodes that also find a product (old manufacturer / old
+      // in-store barcodes kept after a product gets the new format).
+      await db.execute('''
+        CREATE TABLE IF NOT EXISTS barcode_aliases (
+          barcode    TEXT PRIMARY KEY,
+          product_id TEXT NOT NULL
+        )
+      ''');
+      await db.execute(
+          'CREATE INDEX IF NOT EXISTS idx_barcode_alias_product ON barcode_aliases(product_id)');
     } catch (_) {}
     await _ensureReceivingTables(db);
   }

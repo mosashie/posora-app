@@ -17,6 +17,7 @@ import 'package:printing/printing.dart';
 
 import 'package:posora/src/models/receiving_models.dart';
 import 'package:posora/src/services/label_service.dart';
+import 'package:posora/src/views/stock/label_design_picker.dart';
 import 'package:posora/src/theme/ai_app_theme.dart';
 import 'package:posora/src/views/stock/stock_ui.dart';
 
@@ -43,9 +44,10 @@ class _LabelBatchDialogState extends State<_LabelBatchDialog> {
   late final List<int> _copies;
   late final List<TextEditingController> _copyCtrls;
 
-  LabelLayout _layout = LabelLayout.roll50x30;
-  bool _showPrice = true;
-  bool _showStore = true;
+  LabelLayout _layout = LabelService.instance.defaultLayout;
+  final LabelDesign _design = LabelService.instance.currentDesign;
+  bool _showPrice = LabelService.instance.defaultShowPrice;
+  bool _showStore = LabelService.instance.defaultShowStore;
   final _wCtrl = TextEditingController(text: '50');
   final _hCtrl = TextEditingController(text: '30');
   bool _busy = false;
@@ -114,6 +116,7 @@ class _LabelBatchDialogState extends State<_LabelBatchDialog> {
         showStore: _showStore,
         customWidthMm: double.tryParse(_wCtrl.text),
         customHeightMm: double.tryParse(_hCtrl.text),
+        design: _design,
       );
 
   Future<void> _run(Future<void> Function() job) async {
@@ -353,6 +356,8 @@ class _LabelBatchDialogState extends State<_LabelBatchDialog> {
                 child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
+                      LabelDesignInfo(design: _design),
+                      const SizedBox(height: 14),
                       sLabel('LABEL SIZE'),
                       Wrap(spacing: 8, runSpacing: 8, children: [
                         for (final l in LabelLayout.values)

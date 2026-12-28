@@ -340,13 +340,33 @@ class _CustomerFormSheetState extends State<CustomerFormSheet> {
                   fontSize: 11,
                   fontWeight: FontWeight.w600)),
           const SizedBox(height: 6),
-          TextField(
+          // Enter = next box (last box = save), also in the 2-line boxes
+          // (Shift+Enter makes a new line there). Esc closes the form.
+          Focus(
+            canRequestFocus: false,
+            skipTraversal: true,
+            onKeyEvent: (n, e) {
+              if (e is! KeyDownEvent) return KeyEventResult.ignored;
+              final k = e.logicalKey;
+              if ((k == LogicalKeyboardKey.enter ||
+                      k == LogicalKeyboardKey.numpadEnter) &&
+                  !(maxLines > 1 && HardwareKeyboard.instance.isShiftPressed)) {
+                onSubmit(controller.text);
+                return KeyEventResult.handled;
+              }
+              if (k == LogicalKeyboardKey.escape) {
+                Get.back();
+                return KeyEventResult.handled;
+              }
+              return KeyEventResult.ignored;
+            },
+            child: TextField(
             controller: controller,
             focusNode: focus,
             autofocus: autofocus,
             keyboardType: keyboardType,
-            textInputAction: action,
-            onSubmitted: onSubmit,
+            textInputAction: maxLines > 1 ? TextInputAction.newline : action,
+            onEditingComplete: maxLines > 1 ? null : () => onSubmit(controller.text),
             inputFormatters: inputFormatters,
             maxLines: maxLines,
             style: TextStyle(color: C.text, fontSize: 13),
@@ -369,6 +389,7 @@ class _CustomerFormSheetState extends State<CustomerFormSheet> {
                   borderSide:
                       const BorderSide(color: AppColors.primary, width: 1.5)),
             ),
+          ),
           ),
         ],
       );

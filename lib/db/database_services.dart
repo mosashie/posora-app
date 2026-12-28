@@ -202,6 +202,11 @@ class DatabaseService {
       _saleDao.getByDateRange(from, to);
   Future<List<SaleItemModel>> getSaleItems(String saleId) =>
       _saleDao.getItemsForSale(saleId);
+  Future<List<SaleModel>> getSalesWithProduct(String productId,
+          {int limit = 30}) =>
+      _saleDao.salesWithProduct(productId, limit: limit);
+  Future<SaleModel?> getSaleByInvoiceNo(String invoiceNo) =>
+      _saleDao.getByInvoiceNo(invoiceNo);
 
   // ── Kata operations ───────────────────────────────────────────────────────
 

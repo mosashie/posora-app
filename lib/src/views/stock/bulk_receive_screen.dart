@@ -14,8 +14,11 @@ import 'package:posora/src/controllers/product_controller.dart';
 import 'package:posora/src/controllers/supplier_controller.dart';
 import 'package:posora/src/models/receiving_models.dart';
 import 'package:posora/src/theme/ai_app_theme.dart';
+
 import 'package:posora/src/views/stock/receipt_history_dialog.dart';
 import 'package:posora/src/views/stock/stock_ui.dart';
+import 'package:posora/src/views/widget/colour_autocomplete.dart';
+import 'package:posora/src/views/widget/key_nav_scope.dart';
 
 class BulkReceiveScreen extends StatelessWidget {
   const BulkReceiveScreen({super.key});
@@ -38,15 +41,17 @@ class BulkReceiveScreen extends StatelessWidget {
               final wide = box.maxWidth >= 1000;
               final form = _FormList(ctrl: ctrl);
               if (wide) {
-                return Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Expanded(child: form),
-                  Container(
-                    width: 300,
-                    margin: const EdgeInsets.fromLTRB(0, 16, 16, 16),
-                    child: SingleChildScrollView(
-                        child: _SummaryPanel(ctrl: ctrl)),
-                  ),
-                ]);
+                return Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(child: form),
+                      Container(
+                        width: 300,
+                        margin: const EdgeInsets.fromLTRB(0, 16, 16, 16),
+                        child: SingleChildScrollView(
+                            child: _SummaryPanel(ctrl: ctrl)),
+                      ),
+                    ]);
               }
               return Column(children: [
                 Expanded(child: form),
@@ -80,7 +85,8 @@ class _Header extends StatelessWidget {
         ),
         const SizedBox(width: 4),
         Expanded(
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          child:
+              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Text('Receive Stock',
                 style: TextStyle(
                     color: C.text, fontSize: 19, fontWeight: FontWeight.w800)),
@@ -108,7 +114,8 @@ class _FormList extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ListView(
+    return KeyNavScope(
+        child: ListView(
       padding: const EdgeInsets.all(16),
       children: [
         _ShipmentCard(ctrl: ctrl),
@@ -130,7 +137,7 @@ class _FormList extends StatelessWidget {
         ),
         const SizedBox(height: 40),
       ],
-    );
+    ));
   }
 }
 
@@ -139,8 +146,18 @@ class _ShipmentCard extends StatelessWidget {
   const _ShipmentCard({required this.ctrl});
 
   static const _months = [
-    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
+    'Jan',
+    'Feb',
+    'Mar',
+    'Apr',
+    'May',
+    'Jun',
+    'Jul',
+    'Aug',
+    'Sep',
+    'Oct',
+    'Nov',
+    'Dec'
   ];
 
   Future<void> _pickDate(BuildContext context) async {
@@ -160,18 +177,17 @@ class _ShipmentCard extends StatelessWidget {
 
   Widget _tf(BuildContext ctx, TextEditingController c, String label,
           String hint) =>
-      Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            sLabel(label),
-            TextField(
-              controller: c,
-              textInputAction: TextInputAction.next,
-              onSubmitted: (_) => FocusScope.of(ctx).nextFocus(),
-              style: TextStyle(color: C.text, fontSize: 13),
-              decoration: sDeco(hint: hint),
-            ),
-          ]);
+      Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        sLabel(label),
+        TextField(
+          controller: c,
+          textInputAction: TextInputAction.next,
+          onEditingComplete: () {},
+          onSubmitted: (_) => focusNextOnce(ctx),
+          style: TextStyle(color: C.text, fontSize: 13),
+          decoration: sDeco(hint: hint),
+        ),
+      ]);
 
   @override
   Widget build(BuildContext context) {
@@ -200,7 +216,8 @@ class _ShipmentCard extends StatelessWidget {
         Wrap(spacing: 12, runSpacing: 12, children: [
           SizedBox(
             width: 250,
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            child:
+                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               sLabel('Supplier'),
               Obx(() {
                 final list = sup.suppliers.where((s) => s.isActive).toList();
@@ -245,7 +262,8 @@ class _ShipmentCard extends StatelessWidget {
                   'e.g. INV-2041')),
           SizedBox(
             width: 170,
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            child:
+                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               sLabel('Receiving date'),
               GestureDetector(
                 onTap: () => _pickDate(context),
@@ -315,58 +333,109 @@ class _CartonCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      width: double.infinity,
-      decoration: BoxDecoration(
-        color: C.card.withOpacity(0.5),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: AppColors.primary.withOpacity(0.35)),
-      ),
-      padding: const EdgeInsets.all(14),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Row(children: [
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-            decoration: BoxDecoration(
-                color: AppColors.primary,
-                borderRadius: BorderRadius.circular(8)),
-            child: Text('CARTON ${index + 1}',
-                style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w800)),
-          ),
-          const SizedBox(width: 12),
-          Obx(() {
-            ctrl.tick.value;
-            final pairs = carton.articles.fold<int>(0, (s, a) => s + a.totalQty);
-            return Text(
-                '${carton.articles.length} article${carton.articles.length == 1 ? '' : 's'} · $pairs pairs',
-                style: TextStyle(color: C.textSub, fontSize: 12));
-          }),
-          const Spacer(),
-          if (ctrl.cartons.length > 1)
-            IconButton(
-              tooltip: 'Remove carton',
-              onPressed: () => ctrl.removeCarton(carton),
-              icon: const Icon(Icons.delete_outline_rounded,
-                  color: AppColors.red, size: 20),
+    return Obx(() {
+      final closed = ctrl.collapsed[carton.id] == true;
+      return Container(
+        width: double.infinity,
+        decoration: BoxDecoration(
+          color: C.card.withOpacity(0.5),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: AppColors.primary.withOpacity(0.35)),
+        ),
+        padding: const EdgeInsets.all(14),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            // hide / show the details of this carton
+            Tooltip(
+              message: closed ? 'Show details' : 'Hide details',
+              child: InkWell(
+                borderRadius: BorderRadius.circular(8),
+                onTap: () => ctrl.toggleCarton(carton),
+                child: Padding(
+                  padding: const EdgeInsets.all(2),
+                  child: Icon(
+                      closed
+                          ? Icons.keyboard_arrow_down_rounded
+                          : Icons.keyboard_arrow_up_rounded,
+                      color: AppColors.primary,
+                      size: 26),
+                ),
+              ),
             ),
+            const SizedBox(width: 6),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+              decoration: BoxDecoration(
+                  color: AppColors.primary,
+                  borderRadius: BorderRadius.circular(8)),
+              child: Text('CARTON ${index + 1}',
+                  style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w800)),
+            ),
+            const SizedBox(width: 12),
+            Obx(() {
+              ctrl.tick.value;
+              final pairs =
+                  carton.articles.fold<int>(0, (s, a) => s + a.totalQty);
+              return Text(
+                  '${carton.articles.length} article${carton.articles.length == 1 ? '' : 's'} · $pairs pairs',
+                  style: TextStyle(color: C.textSub, fontSize: 12));
+            }),
+            const Spacer(),
+            if (closed)
+              TextButton(
+                  onPressed: () => ctrl.toggleCarton(carton),
+                  child: const Text('Show details')),
+            if (ctrl.cartons.length > 1)
+              IconButton(
+                tooltip: 'Remove carton',
+                onPressed: () => ctrl.removeCarton(carton),
+                icon: const Icon(Icons.delete_outline_rounded,
+                    color: AppColors.red, size: 20),
+              ),
+          ]),
+          if (closed)
+            // one line per article while the details are hidden
+            Padding(
+              padding: const EdgeInsets.only(top: 8, left: 4),
+              child: Obx(() {
+                ctrl.tick.value;
+                return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      for (final a in carton.articles)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 2),
+                          child: Text(
+                              '${a.articleNo.isEmpty ? 'Article' : a.articleNo}'
+                              '${a.baseName.isEmpty || a.baseName == a.articleNo ? '' : '  ·  ${a.baseName}'}'
+                              '  ·  ${a.colours.where((c) => c.name.trim().isNotEmpty).length} colours'
+                              '  ·  ${a.totalQty} pairs',
+                              style:
+                                  TextStyle(color: C.textSub, fontSize: 12.5)),
+                        ),
+                    ]);
+              }),
+            )
+          else ...[
+            const SizedBox(height: 12),
+            for (var i = 0; i < carton.articles.length; i++) ...[
+              _ArticleCard(
+                  key: ValueKey(carton.articles[i].id),
+                  ctrl: ctrl,
+                  carton: carton,
+                  article: carton.articles[i],
+                  number: i + 1),
+              const SizedBox(height: 12),
+            ],
+            sButton('Add article', () => ctrl.addArticle(carton),
+                icon: Icons.add_rounded, color: AppColors.primary),
+          ],
         ]),
-        const SizedBox(height: 12),
-        for (var i = 0; i < carton.articles.length; i++) ...[
-          _ArticleCard(
-              key: ValueKey(carton.articles[i].id),
-              ctrl: ctrl,
-              carton: carton,
-              article: carton.articles[i],
-              number: i + 1),
-          const SizedBox(height: 12),
-        ],
-        sButton('Add article', () => ctrl.addArticle(carton),
-            icon: Icons.add_rounded, color: AppColors.primary),
-      ]),
-    );
+      );
+    });
   }
 }
 
@@ -437,7 +506,9 @@ class _ArticleCardState extends State<_ArticleCard> {
       TextField(
         controller: c,
         textInputAction: TextInputAction.next,
-        onSubmitted: (_) => FocusScope.of(context).nextFocus(),
+        // The framework's own "next" + ours moved TWICE and skipped a box.
+        onEditingComplete: () {},
+        onSubmitted: (_) => focusNextOnce(context),
         keyboardType: numeric
             ? const TextInputType.numberWithOptions(decimal: true)
             : TextInputType.text,
@@ -454,24 +525,68 @@ class _ArticleCardState extends State<_ArticleCard> {
     ]);
   }
 
+  /// Dropdown with keyboard: the ring shows where you are, the arrows change
+  /// the choice (it is shown in the box at once), Enter goes to the next box.
+  /// Space / a click still opens the full list.
+  KeyEventResult _dropdownKey<T>(KeyEvent e, T? value,
+      List<DropdownMenuItem<T>> items, void Function(T?) onChanged) {
+    if (e is! KeyDownEvent) return KeyEventResult.ignored;
+    final hw = HardwareKeyboard.instance;
+    if (hw.isShiftPressed ||
+        hw.isControlPressed ||
+        hw.isMetaPressed ||
+        hw.isAltPressed) {
+      return KeyEventResult.ignored;
+    }
+    final k = e.logicalKey;
+    if (k == LogicalKeyboardKey.enter || k == LogicalKeyboardKey.numpadEnter) {
+      focusNextOnce(context);
+      return KeyEventResult.handled;
+    }
+    final back =
+        k == LogicalKeyboardKey.arrowUp || k == LogicalKeyboardKey.arrowLeft;
+    final fwd =
+        k == LogicalKeyboardKey.arrowDown || k == LogicalKeyboardKey.arrowRight;
+    if (!back && !fwd) return KeyEventResult.ignored;
+    final i = items.indexWhere((x) => x.value == value);
+    final j = back ? i - 1 : i + 1;
+    if (items.isNotEmpty && j >= 0 && j < items.length) {
+      onChanged(items[j].value);
+    } else {
+      // past the first / last choice → go to the neighbouring box
+      final dir = k == LogicalKeyboardKey.arrowUp
+          ? TraversalDirection.up
+          : k == LogicalKeyboardKey.arrowDown
+              ? TraversalDirection.down
+              : k == LogicalKeyboardKey.arrowLeft
+                  ? TraversalDirection.left
+                  : TraversalDirection.right;
+      FocusManager.instance.primaryFocus?.focusInDirection(dir);
+    }
+    return KeyEventResult.handled;
+  }
+
   Widget _dropdown<T>(String label, T? value, List<DropdownMenuItem<T>> items,
       void Function(T?) onChanged) {
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       sLabel(label),
-      Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10),
-        decoration: BoxDecoration(
-            color: C.bg,
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: C.cardBorder)),
-        child: DropdownButtonHideUnderline(
-          child: DropdownButton<T>(
-            value: value,
-            isExpanded: true,
-            dropdownColor: C.card,
-            style: TextStyle(color: C.text, fontSize: 13),
-            items: items,
-            onChanged: onChanged,
+      FocusRing(
+        onKeyEvent: (_, e) => _dropdownKey<T>(e, value, items, onChanged),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          decoration: BoxDecoration(
+              color: C.bg,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: C.cardBorder)),
+          child: DropdownButtonHideUnderline(
+            child: DropdownButton<T>(
+              value: value,
+              isExpanded: true,
+              dropdownColor: C.card,
+              style: TextStyle(color: C.text, fontSize: 13),
+              items: items,
+              onChanged: onChanged,
+            ),
           ),
         ),
       ),
@@ -523,8 +638,8 @@ class _ArticleCardState extends State<_ArticleCard> {
           const SizedBox(width: 10),
           Expanded(
               flex: 2,
-              child: _field(
-                  'Brand', _brand, 'e.g. Clarks', (v) => a.brand = v)),
+              child:
+                  _field('Brand', _brand, 'e.g. Clarks', (v) => a.brand = v)),
         ]),
         const SizedBox(height: 10),
 
@@ -540,7 +655,8 @@ class _ArticleCardState extends State<_ArticleCard> {
                 valid ? a.categoryId : null,
                 [
                   for (final c in cats)
-                    DropdownMenuItem(value: c.id, child: Text('${c.emoji} ${c.name}')),
+                    DropdownMenuItem(
+                        value: c.id, child: Text('${c.emoji} ${c.name}')),
                 ],
                 (v) {
                   if (v == null) return;
@@ -590,9 +706,15 @@ class _ArticleCardState extends State<_ArticleCard> {
             width: 170,
             child: TextField(
               controller: _sizes,
-              textInputAction: TextInputAction.done,
-              onSubmitted: _applySizes,
-              onEditingComplete: () => _applySizes(_sizes.text),
+              textInputAction: TextInputAction.next,
+              onEditingComplete: () {},
+              onSubmitted: (v) {
+                _applySizes(v);
+                // the quantity grid appears / changes → go into it
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  if (mounted) focusNextOnce(context);
+                });
+              },
               style: TextStyle(color: C.text, fontSize: 13),
               decoration: sDeco(hint: 'e.g. 39-45 or 6,7,8'),
             ),
@@ -637,8 +759,7 @@ class _ArticleCardState extends State<_ArticleCard> {
           Obx(() {
             ctrl.tick.value;
             final q = a.totalQty;
-            return Text(
-                '$q pair${q == 1 ? '' : 's'} · ${fmtMoney(q * a.cost)}',
+            return Text('$q pair${q == 1 ? '' : 's'} · ${fmtMoney(q * a.cost)}',
                 style: TextStyle(
                     color: C.textSub,
                     fontSize: 12,
@@ -786,25 +907,46 @@ class _ColourName extends StatefulWidget {
 class _ColourNameState extends State<_ColourName> {
   late final TextEditingController _c =
       TextEditingController(text: widget.col.name);
+  final _focus = FocusNode();
 
   @override
   void dispose() {
     _c.dispose();
+    _focus.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    return TextField(
+    return ColourAutocomplete(
       controller: _c,
-      textInputAction: TextInputAction.next,
-      onSubmitted: (_) => FocusScope.of(context).nextFocus(),
-      onChanged: (v) {
+      focusNode: _focus,
+      onPicked: (v) {
         widget.col.name = v;
         widget.ctrl.touch();
       },
-      style: TextStyle(color: C.text, fontSize: 13),
-      decoration: sDeco(hint: 'e.g. Brown', dense: true),
+      fieldBuilder: (_, pick) => TextField(
+        controller: _c,
+        focusNode: _focus,
+        textInputAction: TextInputAction.next,
+        onEditingComplete: () {},
+        onSubmitted: (_) {
+          final before = _c.text;
+          pick(); // Enter picks the highlighted colour first
+          if (_c.text != before) {
+            widget.col.name = _c.text;
+            widget.ctrl.touch();
+            return;
+          }
+          focusNextOnce(context);
+        },
+        onChanged: (v) {
+          widget.col.name = v;
+          widget.ctrl.touch();
+        },
+        style: TextStyle(color: C.text, fontSize: 13),
+        decoration: sDeco(hint: 'e.g. Brown', dense: true),
+      ),
     );
   }
 }
@@ -857,13 +999,14 @@ class _QtyCellState extends State<_QtyCell> {
         FilteringTextInputFormatter.digitsOnly,
         LengthLimitingTextInputFormatter(5),
       ],
-      onSubmitted: (_) => FocusScope.of(context).nextFocus(),
+      onEditingComplete: () {},
+      onSubmitted: (_) => focusNextOnce(context),
       onChanged: (v) {
         widget.col.qty[widget.size] = int.tryParse(v) ?? 0;
         widget.ctrl.touch();
       },
-      style: TextStyle(
-          color: C.text, fontSize: 13, fontWeight: FontWeight.w700),
+      style:
+          TextStyle(color: C.text, fontSize: 13, fontWeight: FontWeight.w700),
       decoration: sDeco(hint: '0', dense: true),
     );
   }
@@ -919,11 +1062,10 @@ class _SummaryPanel extends StatelessWidget {
               child: Container(
                 padding: const EdgeInsets.symmetric(vertical: 13),
                 decoration: BoxDecoration(
-                    color: ctrl.saving.value
-                        ? C.cardBorder
-                        : AppColors.primary,
+                    color: ctrl.saving.value ? C.cardBorder : AppColors.primary,
                     borderRadius: BorderRadius.circular(10)),
-                child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                child:
+                    Row(mainAxisAlignment: MainAxisAlignment.center, children: [
                   const Icon(Icons.check_circle_rounded,
                       color: Colors.white, size: 17),
                   const SizedBox(width: 8),

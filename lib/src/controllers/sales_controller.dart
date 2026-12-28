@@ -17,6 +17,26 @@ class SaleWithItems {
   SaleWithItems({required this.sale, required this.items, this.customer});
 }
 
+/// One receipt that can take a return.
+class ReturnCandidate {
+  final SaleWithItems sw;
+
+  /// How many of the scanned product this receipt sold / already took back
+  /// (for an invoice-number lookup: all items together).
+  final double sold;
+  final double returned;
+  const ReturnCandidate(this.sw, this.sold, this.returned);
+  double get left => sold - returned;
+}
+
+/// Result of scanning (or typing) something on the Return screen.
+class ReturnLookup {
+  final ProductModel? product;
+  final List<ReturnCandidate> candidates;
+  final String message;
+  const ReturnLookup(this.product, this.candidates, [this.message = '']);
+}
+
 // ─── Controller ───────────────────────────────────────────────────────────────
 
 class SalesController extends GetxController {
@@ -143,6 +163,73 @@ class SalesController extends GetxController {
       ..sort(
           (a, b) => (b['revenue'] as double).compareTo(a['revenue'] as double));
     return list.take(10).toList();
+  }
+
+  Future<Map<String, double>> returnedQty(String invoiceNo) =>
+      _db.getReturnedQty(invoiceNo);
+
+  // ── Return by scan ────────────────────────────────────────────────────────
+
+  /// A scanned barcode (or a typed invoice number) → the receipts it was
+  /// sold on, newest first, with how much of it can still be returned.
+  Future<ReturnLookup> lookupForReturn(String raw) async {
+    final code = raw.trim();
+    if (code.isEmpty) return const ReturnLookup(null, [], '');
+    try {
+      final customers = await _db.getCustomers();
+      final custMap = {for (final c in customers) c.id: c};
+
+      Future<ReturnCandidate?> build(SaleModel s, String? productId) async {
+        final items = await _db.getSaleItems(s.id);
+        final returned = await _db.getReturnedQty(s.invoiceNo);
+        double sold = 0, back = 0;
+        for (final i in items) {
+          if (productId != null && i.productId != productId) continue;
+          if (i.quantity > 0) sold += i.quantity;
+        }
+        final ids = {
+          for (final i in items)
+            if (productId == null || i.productId == productId) i.productId
+        };
+        for (final id in ids) {
+          back += returned[id] ?? 0;
+        }
+        if (sold <= 0) return null;
+        return ReturnCandidate(
+            SaleWithItems(
+                sale: s,
+                items: items,
+                customer: s.customerId != null ? custMap[s.customerId] : null),
+            sold,
+            back);
+      }
+
+      final product = await _db.findProductForScan(code);
+      if (product != null) {
+        final rows = await _db.getSalesWithProduct(product.id);
+        final list = <ReturnCandidate>[];
+        for (final s in rows) {
+          final c = await build(s, product.id);
+          if (c != null) list.add(c);
+        }
+        return ReturnLookup(
+            product,
+            list,
+            list.isEmpty
+                ? '${product.name} has not been sold yet (no receipt found).'
+                : '');
+      }
+
+      // not a product → maybe an invoice number
+      final sale = await _db.getSaleByInvoiceNo(code);
+      if (sale != null && sale.total >= 0) {
+        final c = await build(sale, null);
+        if (c != null) return ReturnLookup(null, [c]);
+      }
+      return ReturnLookup(null, const [], 'Nothing found for "$code".');
+    } catch (e) {
+      return ReturnLookup(null, const [], 'Error: $e');
+    }
   }
 
   // ── Return / Refund ───────────────────────────────────────────────────────

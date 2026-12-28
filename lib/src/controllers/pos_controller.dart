@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:get/get.dart';
+import 'package:posora/db/barcode_dao.dart';
 import 'package:posora/db/database_services.dart';
 import 'package:posora/src/controllers/auth/auth_controller.dart';
 import 'package:posora/src/models/user_model.dart';
@@ -33,6 +34,20 @@ class CartItem {
 
   // ← NEW: "0.5 kg" / "3 pcs"
   String get qtyWithUnit => '$qtyLabel ${product.unit}';
+}
+
+// ─── One big card per article scanned in this sale ───────────────────────────
+
+class ArticleCardData {
+  final String key;
+
+  /// The item scanned / added last (its size is outlined on the card).
+  ProductModel scanned;
+
+  /// Every colour + size of the article.
+  List<ProductModel> variants;
+
+  ArticleCardData(this.key, this.scanned, this.variants);
 }
 
 // ─── Panel filter chips ───────────────────────────────────────────────────────
@@ -132,6 +147,101 @@ class PosController extends GetxController {
   // ── Scanner ───────────────────────────────────────────────────────────────
   final barcodeBuffer = ''.obs;
 
+  // ── Keyboard sale flow ────────────────────────────────────────────────────
+  // scan → price box (selected) → Enter → Cash button → Enter → amount →
+  // Enter → sale done → Enter → receipt printed → new sale.
+
+  /// The Cash button, so the price box can hand focus to it.
+  final cashFocus = FocusNode(debugLabel: 'pos-cash');
+
+  /// A neutral focus spot (no text box). Shortcuts H / D / R work while the
+  /// cursor is here, and scanning works from here too.
+  final posFocus = FocusNode(debugLabel: 'pos-neutral');
+
+  /// The "held carts" list (R).
+  final showHeldModal = false.obs;
+
+  bool get anyModalOpen =>
+      showPaymentModal.value ||
+      showNumpad.value ||
+      showReceiptModal.value ||
+      showCustomerModal.value ||
+      showWeightModal.value ||
+      showHeldModal.value;
+
+  /// Shortcut H
+  void shortcutHold() => holdOrder();
+
+  /// Shortcut D
+  void shortcutDiscount() {
+    if (cart.isEmpty) return;
+    openNumpad('discount', globalDiscount.value);
+  }
+
+  /// Shortcut R
+  void openHeld() {
+    if (heldOrders.isEmpty) {
+      Get.snackbar('Held carts', 'No held carts',
+          backgroundColor: const Color(0xFF1C2333),
+          colorText: const Color(0xFFE8EAF0),
+          duration: const Duration(seconds: 1));
+      return;
+    }
+    showHeldModal.value = true;
+  }
+
+  /// The cart line whose price box must take focus (and select its text).
+  String pendingPriceFocus = '';
+  final priceFocusTick = 0.obs;
+
+  /// Bumped on every scan: price boxes throw away what a leaked scanner
+  /// character typed into them.
+  final priceResetTick = 0.obs;
+
+  /// The article shown in the details card (last scanned / added item) and
+  /// every colour + size of it.
+  /// Newest article on top. Scanning another size of an article already here
+  /// moves its card to the top instead of adding a second one.
+  final articleCards = <ArticleCardData>[].obs;
+
+  static String articleKey(ProductModel p) {
+    if (p.articleCode.isNotEmpty) return 'c:${p.articleCode}';
+    final a = p.article.trim().toLowerCase();
+    return a.isNotEmpty ? 'a:$a' : 'p:${p.id}';
+  }
+
+  bool _completing = false;
+
+  /// Put the cursor in the price box of this cart line, text selected.
+  void focusPrice(String productId) {
+    pendingPriceFocus = productId;
+    priceFocusTick.value++;
+  }
+
+  /// Move to the Cash button (after the price was entered).
+  void focusCash() {
+    if (cart.isEmpty) return;
+    cashFocus.requestFocus();
+  }
+
+  Future<void> _loadCardVariants(ArticleCardData d) async {
+    try {
+      final v = await BarcodeDao.instance.siblingsOf(d.scanned);
+      if (!articleCards.contains(d)) return; // sale finished meanwhile
+      d.variants = v.isEmpty ? [d.scanned] : v;
+      articleCards.refresh();
+    } catch (_) {}
+  }
+
+  /// How many of [p] are still on the shelf after what is in the cart.
+  double remainingOf(ProductModel p) {
+    final inCart = cart
+        .where((c) => c.product.id == p.id)
+        .fold<double>(0, (s, c) => s + c.quantity);
+    final left = p.stock - inCart;
+    return left < 0 ? 0 : left;
+  }
+
   // ── Text controllers ──────────────────────────────────────────────────────
   final searchController = TextEditingController();
   final customerSearchController = TextEditingController();
@@ -150,6 +260,25 @@ class PosController extends GetxController {
     ever(showCustomerModal, (open) {
       if (open != true) addingCustomer.value = false;
     });
+    // Keep the keyboard flow going: after the receipt, back to scanning;
+    // if the payment box is closed without a sale, back to the Cash button.
+    ever(showReceiptModal, (open) {
+      if (open != true) Future.microtask(() => posFocus.requestFocus());
+    });
+    ever(showHeldModal, (open) {
+      if (open != true) Future.microtask(() => posFocus.requestFocus());
+    });
+    ever(showPaymentModal, (open) {
+      if (open == true) return;
+      Future.microtask(() {
+        if (showCustomerModal.value ||
+            showNumpad.value ||
+            showReceiptModal.value) {
+          return;
+        }
+        (cart.isNotEmpty ? cashFocus : posFocus).requestFocus();
+      });
+    });
   }
 
   @override
@@ -157,6 +286,8 @@ class PosController extends GetxController {
     _stockSub?.cancel();
     _customerTimer?.cancel();
     searchFocus.dispose();
+    cashFocus.dispose();
+    posFocus.dispose();
     newCustName.dispose();
     newCustPhone.dispose();
     newCustAddress.dispose();
@@ -298,6 +429,32 @@ class PosController extends GetxController {
     _searchTimer = Timer(const Duration(milliseconds: 200), reloadPanel);
   }
 
+  /// Enter in the search box: add the first match to the cart (price box
+  /// then takes focus), like a scan.
+  Future<void> addFirstSearchResult() async {
+    final q = searchController.text.trim();
+    if (q.isEmpty) return;
+    _searchTimer?.cancel();
+    searchQuery.value = q;
+    await reloadPanel();
+    if (panelProducts.isEmpty) {
+      Get.snackbar('❌ Not Found', 'No product for "$q"',
+          backgroundColor: const Color(0xFF2A1A1A),
+          colorText: const Color(0xFFFF4D6A),
+          duration: const Duration(seconds: 2));
+      return;
+    }
+    final p = panelProducts.first;
+    if (p.isWeighted) {
+      openWeightModal(p);
+      return;
+    }
+    if (addToCart(p)) {
+      clearSearch();
+      focusPrice(p.id);
+    }
+  }
+
   void clearSearch() {
     searchController.clear();
     searchQuery.value = '';
@@ -392,6 +549,11 @@ class PosController extends GetxController {
         }
         scanned.refresh();
       }
+      for (final d in articleCards.toList()) {
+        final fresh = await _db.getProductsByIds([d.scanned.id]);
+        if (fresh.isNotEmpty) d.scanned = fresh.first;
+        await _loadCardVariants(d);
+      }
       if (!isScanView) await reloadPanel(keepCount: true);
     } catch (_) {}
   }
@@ -399,6 +561,17 @@ class PosController extends GetxController {
   void _pushScanned(ProductModel p) {
     scanned.removeWhere((x) => x.id == p.id);
     scanned.insert(0, p);
+    final key = articleKey(p);
+    final i = articleCards.indexWhere((d) => d.key == key);
+    if (i >= 0) {
+      final d = articleCards.removeAt(i);
+      d.scanned = p;
+      articleCards.insert(0, d);
+    } else {
+      final d = ArticleCardData(key, p, [p]);
+      articleCards.insert(0, d);
+      _loadCardVariants(d);
+    }
   }
 
   /// A scanned product appears (or moves to the top) in the panel.
@@ -574,6 +747,9 @@ class PosController extends GetxController {
     cart.removeWhere((i) => i.product.id == productId);
     // A scanned card leaves the panel together with its cart line.
     scanned.removeWhere((p) => p.id == productId);
+    // ...and the article card goes when none of its sizes are left in the cart
+    articleCards.removeWhere((d) =>
+        !cart.any((c) => articleKey(c.product) == d.key));
   }
 
   /// ← NEW: set an exact quantity (used by the weight modal + qty numpad)
@@ -643,6 +819,8 @@ class PosController extends GetxController {
   void clearCart() {
     cart.clear();
     scanned.clear();
+    articleCards.clear();
+    pendingPriceFocus = '';
     selectedCustomer.value = null;
     globalDiscount.value = 0;
     cashReceived.value = 0;
@@ -663,11 +841,17 @@ class PosController extends GetxController {
   }
 
   void recallHeld(int index) {
+    if (index < 0 || index >= heldOrders.length) return;
     if (cart.isNotEmpty) holdOrder();
+    if (index >= heldOrders.length) index = heldOrders.length - 1;
     cart.assignAll(heldOrders[index]);
     heldOrders.removeAt(index);
     // Show the recalled items as cards again (newest first).
-    scanned.assignAll(cart.map((c) => c.product).toList().reversed);
+    scanned.clear();
+    articleCards.clear();
+    for (final c in cart) {
+      _pushScanned(c.product);
+    }
   }
 
   // ── Checkout entry ────────────────────────────────────────────────────────
@@ -675,7 +859,7 @@ class PosController extends GetxController {
   void startCashCheckout() {
     if (cart.isEmpty) return;
     checkoutType.value = CheckoutType.cash;
-    cashReceived.value = 0;
+    cashReceived.value = total; // the amount box starts with the bill, selected
     kataAmount.value = 0;
     showPaymentModal.value = true;
   }
@@ -738,12 +922,14 @@ class PosController extends GetxController {
   // ── Complete sale ─────────────────────────────────────────────────────────
 
   Future<void> completeSale() async {
+    if (_completing || cart.isEmpty) return; // double Enter must not sell twice
     final type = checkoutType.value;
     if (type == CheckoutType.kata && selectedCustomer.value == null) {
       showPaymentModal.value = false;
       showCustomerModal.value = true;
       return;
     }
+    _completing = true;
     try {
       final invoiceNo0 = await _db.nextInvoiceNumber();
       final saleId = newId();
@@ -842,6 +1028,8 @@ class PosController extends GetxController {
       Get.snackbar('❌ Error', e.toString(),
           backgroundColor: const Color(0xFF2A1A1A),
           colorText: const Color(0xFFFF4D6A));
+    } finally {
+      _completing = false;
     }
   }
 
@@ -849,6 +1037,8 @@ class PosController extends GetxController {
 
   void onScanResult(String barcode) {
     barcodeBuffer.value = '';
+    priceResetTick.value++; // drop any character the scan leaked into a price box
+    if (searchController.text.isNotEmpty) clearSearch();
     _addByBarcode(barcode);
   }
 
@@ -865,10 +1055,7 @@ class PosController extends GetxController {
       }
       if (addToCart(found)) {
         _showScanned(found);
-        Get.snackbar('📦 Scanned', '${found.name} added to cart',
-            backgroundColor: const Color(0xFF0D2E1F),
-            colorText: const Color(0xFF00C896),
-            duration: const Duration(seconds: 1));
+        focusPrice(found.id); // price box selected, ready to type
       }
     } else {
       Get.snackbar('❌ Not Found', 'No product for barcode: $barcode',

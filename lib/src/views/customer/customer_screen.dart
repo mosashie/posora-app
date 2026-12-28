@@ -476,6 +476,14 @@ class _CustomerDialogState extends State<_CustomerDialog> {
   late final TextEditingController _kataLimitCtrl; // ← NEW
   bool _isActive = true;
 
+  // Enter moves to the next box; Enter in the last one saves.
+  final _nameF = FocusNode();
+  final _phoneF = FocusNode();
+  final _addrF = FocusNode();
+  final _kataF = FocusNode();
+  final _notesF = FocusNode();
+  final _limitF = FocusNode();
+
   bool get _isEditing => widget.customer != null;
 
   @override
@@ -505,16 +513,21 @@ class _CustomerDialogState extends State<_CustomerDialog> {
     _notesCtrl.dispose();
     _kataCtrl.dispose();
     _kataLimitCtrl.dispose(); // ← NEW
+    for (final f in [_nameF, _phoneF, _addrF, _kataF, _notesF, _limitF]) {
+      f.dispose();
+    }
     super.dispose();
   }
 
   void _save() {
     if (_nameCtrl.text.trim().isEmpty) {
+      _nameF.requestFocus();
       Get.snackbar('Required', 'Name cannot be empty',
           backgroundColor: C.card, colorText: AppColors.red);
       return;
     }
     if (_phoneCtrl.text.trim().isEmpty) {
+      _phoneF.requestFocus();
       Get.snackbar('Required', 'Phone cannot be empty',
           backgroundColor: C.card, colorText: AppColors.red);
       return;
@@ -594,17 +607,23 @@ class _CustomerDialogState extends State<_CustomerDialog> {
               Row(children: [
                 Expanded(
                     child: _field('Full Name *', _nameCtrl,
-                        hint: 'e.g. Ali Hassan')),
+                        hint: 'e.g. Ali Hassan',
+                        focus: _nameF,
+                        autofocus: !_isEditing,
+                        onNext: _phoneF)),
                 const SizedBox(width: 12),
                 Expanded(
                     child: _field('Phone *', _phoneCtrl,
                         hint: '03XX-XXXXXXX',
+                        focus: _phoneF,
+                        onNext: _addrF,
                         keyboardType: TextInputType.phone)),
               ]),
               const SizedBox(height: 14),
 
               // Address
-              _field('Address', _addressCtrl, hint: 'Street, Area, City'),
+              _field('Address', _addressCtrl,
+                  hint: 'Street, Area, City', focus: _addrF, onNext: _kataF),
               const SizedBox(height: 14),
 
               // Kata + Notes
@@ -614,6 +633,8 @@ class _CustomerDialogState extends State<_CustomerDialog> {
                   _isEditing ? 'Kata Balance (Rs)' : 'Opening Kata (Rs)',
                   _kataCtrl,
                   hint: '0',
+                  focus: _kataF,
+                  onNext: _notesF,
                   keyboardType:
                       const TextInputType.numberWithOptions(decimal: true),
                   inputFormatters: [
@@ -622,8 +643,10 @@ class _CustomerDialogState extends State<_CustomerDialog> {
                 )),
                 const SizedBox(width: 12),
                 Expanded(
-                    child:
-                        _field('Notes', _notesCtrl, hint: 'Internal note...')),
+                    child: _field('Notes', _notesCtrl,
+                        hint: 'Internal note...',
+                        focus: _notesF,
+                        onNext: _limitF)),
               ]),
               const SizedBox(height: 14),
 
@@ -632,6 +655,8 @@ class _CustomerDialogState extends State<_CustomerDialog> {
                 'Kata Limit (Rs)  —  0 = no limit',
                 _kataLimitCtrl,
                 hint: 'e.g. 20000',
+                focus: _limitF,
+                onNext: null, // last box: Enter saves
                 keyboardType:
                     const TextInputType.numberWithOptions(decimal: true),
                 inputFormatters: [
@@ -763,14 +788,40 @@ class _CustomerDialogState extends State<_CustomerDialog> {
     String hint = '',
     TextInputType keyboardType = TextInputType.text,
     List<TextInputFormatter>? inputFormatters,
+    required FocusNode focus,
+    FocusNode? onNext, // null = last box, Enter saves
+    bool autofocus = false,
   }) =>
       Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Text(label,
             style: TextStyle(
                 color: C.textSub, fontSize: 11, fontWeight: FontWeight.w600)),
         const SizedBox(height: 5),
-        TextField(
+        Focus(
+          canRequestFocus: false,
+          skipTraversal: true,
+          onKeyEvent: (n, e) {
+            if (e is! KeyDownEvent) return KeyEventResult.ignored;
+            final k = e.logicalKey;
+            if (k == LogicalKeyboardKey.enter ||
+                k == LogicalKeyboardKey.numpadEnter) {
+              onNext != null ? onNext.requestFocus() : _save();
+              return KeyEventResult.handled;
+            }
+            if (k == LogicalKeyboardKey.escape) {
+              Get.back();
+              return KeyEventResult.handled;
+            }
+            return KeyEventResult.ignored;
+          },
+          child: TextField(
           controller: controller,
+          focusNode: focus,
+          autofocus: autofocus,
+          textInputAction:
+              onNext != null ? TextInputAction.next : TextInputAction.done,
+          // the on-screen keyboard's Enter arrives here
+          onEditingComplete: () => onNext != null ? onNext.requestFocus() : _save(),
           keyboardType: keyboardType,
           inputFormatters: inputFormatters,
           style: TextStyle(color: C.text, fontSize: 13),
@@ -792,6 +843,7 @@ class _CustomerDialogState extends State<_CustomerDialog> {
                 borderSide:
                     const BorderSide(color: AppColors.primary, width: 1.5)),
           ),
+        ),
         ),
       ]);
 }

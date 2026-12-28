@@ -56,8 +56,10 @@ class ReportController extends GetxController {
   StreamSubscription<String>? _dataSub;
 
   final selectedPeriod = ReportPeriod.month.obs;
-  final selectedMonth = DateTime(2026, 4).obs;
-  final selectedYear = 2026.obs;
+  // Start on the CURRENT month / year (was fixed to April 2026, so "This
+  // Month" showed an old month with no sales).
+  final selectedMonth = DateTime(DateTime.now().year, DateTime.now().month).obs;
+  final selectedYear = DateTime.now().year.obs;
   final isLoading = false.obs;
 
   // Cached results — refreshed when period changes
@@ -412,6 +414,19 @@ class ReportController extends GetxController {
   }
 
   // ── Period nav ────────────────────────────────────────────────────────────
+
+  /// Tapping "This Week / This Month / This Year" always goes to the
+  /// CURRENT one, even if the arrows were used to look at an older month.
+  void selectPeriod(ReportPeriod p) {
+    final now = DateTime.now();
+    if (p == ReportPeriod.month) {
+      selectedMonth.value = DateTime(now.year, now.month);
+    } else if (p == ReportPeriod.year) {
+      selectedYear.value = now.year;
+    }
+    selectedPeriod.value = p;
+    loadReport(); // also when the period did not change (re-tap = refresh)
+  }
 
   void prevPeriod() {
     if (selectedPeriod.value == ReportPeriod.month) {

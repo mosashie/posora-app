@@ -203,6 +203,7 @@ class LanClient {
     for (final t in const [
       'products', 'categories', 'customers', 'sales', 'kata_payments',
       'expenses', 'suppliers', 'purchase_orders', 'settings', 'users',
+      'employees', 'bills',
     ]) {
       DatabaseHelper.instance.notifyChange(t);
     }

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 import 'package:posora/src/controllers/auth/auth_controller.dart';
 import 'package:posora/src/controllers/sales_controller.dart';
@@ -67,6 +68,32 @@ class _Header extends StatelessWidget {
               style: TextStyle(
                   color: C.text, fontSize: 18, fontWeight: FontWeight.w700)),
           const Spacer(),
+          // Return by scan
+          if (AuthController.to.can(Perm.salesReturn)) ...[
+            GestureDetector(
+              onTap: () => showDialog(
+                  context: context, builder: (_) => const _ReturnScanDialog()),
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                decoration: BoxDecoration(
+                    color: AppColors.red.withOpacity(0.1),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: AppColors.red.withOpacity(0.4))),
+                child: Row(mainAxisSize: MainAxisSize.min, children: [
+                  const Icon(Icons.qr_code_scanner_rounded,
+                      color: AppColors.red, size: 16),
+                  const SizedBox(width: 6),
+                  const Text('Return (scan)',
+                      style: TextStyle(
+                          color: AppColors.red,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700)),
+                ]),
+              ),
+            ),
+            const SizedBox(width: 8),
+          ],
           // Refresh
           GestureDetector(
             onTap: ctrl.load,
@@ -730,7 +757,10 @@ class _SaleDetailDialog extends StatelessWidget {
 
 class _ReturnDialog extends StatefulWidget {
   final SaleWithItems sw;
-  const _ReturnDialog({required this.sw});
+
+  /// The product that was scanned: it starts with 1 selected.
+  final String? initialProductId;
+  const _ReturnDialog({required this.sw, this.initialProductId});
   @override
   State<_ReturnDialog> createState() => _ReturnDialogState();
 }
@@ -741,12 +771,32 @@ class _ReturnDialogState extends State<_ReturnDialog> {
   String _method = 'Cash';
   final Map<String, int> _returnQty = {};
 
+  /// Already returned on earlier returns of this receipt (per product).
+  Map<String, double> _returned = {};
+
   @override
   void initState() {
     super.initState();
     for (final item in widget.sw.items) {
       _returnQty[item.productId] = 0;
     }
+    ctrl.returnedQty(widget.sw.sale.invoiceNo).then((m) {
+      if (!mounted) return;
+      setState(() {
+        _returned = m;
+        final id = widget.initialProductId;
+        if (id != null && _maxFor(id) >= 1) _returnQty[id] = 1;
+      });
+    });
+  }
+
+  /// How many of a product can still be returned on this receipt.
+  int _maxFor(String productId) {
+    final sold = widget.sw.items
+        .where((i) => i.productId == productId)
+        .fold<double>(0, (s, i) => s + i.quantity);
+    final left = sold - (_returned[productId] ?? 0);
+    return left < 0 ? 0 : left.floor();
   }
 
   @override
@@ -769,7 +819,19 @@ class _ReturnDialogState extends State<_ReturnDialog> {
 
   @override
   Widget build(BuildContext context) {
-    return Dialog(
+    return Focus(
+      autofocus: true,
+      onKeyEvent: (n, e) {
+        // Enter = process the return (when something is selected)
+        if (e is KeyDownEvent &&
+            (e.logicalKey == LogicalKeyboardKey.enter ||
+                e.logicalKey == LogicalKeyboardKey.numpadEnter)) {
+          if (_refundTotal > 0) _confirm();
+          return KeyEventResult.handled;
+        }
+        return KeyEventResult.ignored;
+      },
+      child: Dialog(
       backgroundColor: Colors.transparent,
       child: Container(
         width: 460,
@@ -839,7 +901,8 @@ class _ReturnDialogState extends State<_ReturnDialog> {
                                         fontSize: 13,
                                         fontWeight: FontWeight.w500)),
                                 Text(
-                                    'Sold: ${item.quantity} × Rs ${_fmt(item.unitPrice)}',
+                                    'Sold: ${fmtQty(item.quantity)} × Rs ${_fmt(item.unitPrice)}'
+                    '${(_returned[item.productId] ?? 0) > 0 ? '  ·  Returned: ${fmtQty(_returned[item.productId]!)}' : ''}',
                                     style: TextStyle(
                                         color: C.textSub, fontSize: 11)),
                               ])),
@@ -860,7 +923,7 @@ class _ReturnDialogState extends State<_ReturnDialog> {
                                       fontWeight: FontWeight.w700)),
                             ),
                             _stepBtn(Icons.add_rounded, () {
-                              if (qty < item.quantity)
+                              if (qty < _maxFor(item.productId))
                                 setState(
                                     () => _returnQty[item.productId] = qty + 1);
                             }),
@@ -1016,6 +1079,7 @@ class _ReturnDialogState extends State<_ReturnDialog> {
           ),
         ]),
       ),
+    ),
     );
   }
 
@@ -1032,10 +1096,13 @@ class _ReturnDialogState extends State<_ReturnDialog> {
         ),
       );
 
-  void _confirm() {
+  bool _processing = false;
+
+  Future<void> _confirm() async {
     final hasItems = _returnQty.values.any((q) => q > 0);
-    if (!hasItems) return;
-    ctrl.processReturn(
+    if (!hasItems || _processing) return; // a double Enter must not refund twice
+    _processing = true;
+    await ctrl.processReturn(
       saleWithItems: widget.sw,
       returnItems: Map.from(_returnQty),
       reason: reasonCtrl.text.trim().isEmpty
@@ -1043,7 +1110,308 @@ class _ReturnDialogState extends State<_ReturnDialog> {
           : reasonCtrl.text.trim(),
       refundMethod: _method,
     );
-    Get.back();
+    if (mounted) Get.back();
+  }
+}
+
+// ─── Return by scan ───────────────────────────────────────────────────────────
+//
+// Scan the product the customer brings back (or type the invoice number).
+// The receipts it was sold on appear; pick one and the return form opens with
+// that product already selected.
+//   Scan / Enter = search · ↑ ↓ = choose receipt · Enter on empty box = open
+//   the chosen receipt · Esc = close
+
+class _ReturnScanDialog extends StatefulWidget {
+  const _ReturnScanDialog();
+  @override
+  State<_ReturnScanDialog> createState() => _ReturnScanDialogState();
+}
+
+class _ReturnScanDialogState extends State<_ReturnScanDialog> {
+  final ctrl = Get.find<SalesController>();
+  final _tc = TextEditingController();
+  final _fn = FocusNode();
+  ReturnLookup? _res;
+  String _lastCode = '';
+  bool _busy = false;
+  int _sel = 0;
+
+  @override
+  void dispose() {
+    _tc.dispose();
+    _fn.dispose();
+    super.dispose();
+  }
+
+  Future<void> _search([String? code]) async {
+    final c = (code ?? _tc.text).trim();
+    if (c.isEmpty || _busy) return;
+    setState(() => _busy = true);
+    final r = await ctrl.lookupForReturn(c);
+    if (!mounted) return;
+    _lastCode = c;
+    final first = r.candidates.indexWhere((x) => x.left > 0);
+    setState(() {
+      _res = r;
+      _busy = false;
+      _sel = first < 0 ? 0 : first;
+    });
+    _tc.selection = TextSelection(baseOffset: 0, extentOffset: _tc.text.length);
+    _fn.requestFocus();
+  }
+
+  Future<void> _open(ReturnCandidate c) async {
+    if (c.left <= 0) return;
+    await showDialog(
+        context: context,
+        builder: (_) => _ReturnDialog(
+            sw: c.sw, initialProductId: _res?.product?.id));
+    if (!mounted) return;
+    // numbers changed: look again, then get ready for the next scan
+    await _search(_lastCode);
+    _tc.clear();
+    _fn.requestFocus();
+  }
+
+  void _enter() {
+    if (_tc.text.trim().isNotEmpty) {
+      _search();
+      return;
+    }
+    final list = _res?.candidates ?? const [];
+    if (list.isNotEmpty && _sel < list.length) _open(list[_sel]);
+  }
+
+  KeyEventResult _key(FocusNode n, KeyEvent e) {
+    if (e is! KeyDownEvent) return KeyEventResult.ignored;
+    final k = e.logicalKey;
+    final list = _res?.candidates ?? const [];
+    if (k == LogicalKeyboardKey.enter || k == LogicalKeyboardKey.numpadEnter) {
+      _enter();
+      return KeyEventResult.handled;
+    }
+    if (k == LogicalKeyboardKey.arrowDown && list.isNotEmpty) {
+      setState(() => _sel = (_sel + 1) % list.length);
+      return KeyEventResult.handled;
+    }
+    if (k == LogicalKeyboardKey.arrowUp && list.isNotEmpty) {
+      setState(() => _sel = (_sel - 1 + list.length) % list.length);
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final res = _res;
+    final p = res?.product;
+    return Dialog(
+      backgroundColor: Colors.transparent,
+      child: Container(
+        width: 580,
+        constraints: BoxConstraints(
+            maxHeight: MediaQuery.of(context).size.height * 0.88),
+        decoration: BoxDecoration(
+          color: C.card,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: C.cardBorder),
+        ),
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          // header
+          Container(
+            padding: const EdgeInsets.fromLTRB(20, 16, 16, 14),
+            decoration: BoxDecoration(
+                border: Border(bottom: BorderSide(color: C.cardBorder))),
+            child: Row(children: [
+              const Icon(Icons.qr_code_scanner_rounded,
+                  color: AppColors.red, size: 20),
+              const SizedBox(width: 10),
+              Text('Return — scan the product',
+                  style: TextStyle(
+                      color: C.text,
+                      fontSize: 16,
+                      fontWeight: FontWeight.w700)),
+              const Spacer(),
+              GestureDetector(
+                  onTap: () => Navigator.of(context).pop(),
+                  child: Icon(Icons.close_rounded, color: C.textSub, size: 20)),
+            ]),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 16, 20, 8),
+            child: Focus(
+              canRequestFocus: false,
+              skipTraversal: true,
+              onKeyEvent: _key,
+              child: TextField(
+                controller: _tc,
+                focusNode: _fn,
+                autofocus: true,
+                onEditingComplete: _enter, // touch keyboard Enter
+                style: TextStyle(color: C.text, fontSize: 15),
+                decoration: InputDecoration(
+                  hintText: 'Scan the sticker, or type a barcode / invoice no.',
+                  hintStyle: TextStyle(color: C.textMuted, fontSize: 13),
+                  prefixIcon: Icon(Icons.qr_code_2_rounded,
+                      color: C.textSub, size: 20),
+                  suffixIcon: _busy
+                      ? const Padding(
+                          padding: EdgeInsets.all(12),
+                          child: SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2)))
+                      : null,
+                  filled: true,
+                  fillColor: C.bg,
+                  contentPadding: const EdgeInsets.symmetric(vertical: 13),
+                  border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      borderSide: BorderSide(color: C.cardBorder)),
+                  enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      borderSide: BorderSide(color: C.cardBorder)),
+                  focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      borderSide: const BorderSide(
+                          color: AppColors.red, width: 1.5)),
+                ),
+              ),
+            ),
+          ),
+          // what was scanned
+          if (p != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 4, 20, 4),
+              child: Row(children: [
+                Text(p.emoji, style: const TextStyle(fontSize: 22)),
+                const SizedBox(width: 10),
+                Expanded(
+                    child: Text(
+                        [
+                          p.name,
+                          if (p.color.trim().isNotEmpty) p.color.trim(),
+                          if (p.size.trim().isNotEmpty) 'Size ${p.size.trim()}',
+                        ].join('  ·  '),
+                        style: TextStyle(
+                            color: C.text,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w700))),
+                Text('Rs ${_fmt(p.price)}',
+                    style: TextStyle(color: C.textSub, fontSize: 12)),
+              ]),
+            ),
+          // results
+          Flexible(
+            child: res == null
+                ? Padding(
+                    padding: const EdgeInsets.all(30),
+                    child: Text(
+                        'The receipts this product was sold on will show here.',
+                        style: TextStyle(color: C.textMuted, fontSize: 12.5)))
+                : res.candidates.isEmpty
+                    ? Padding(
+                        padding: const EdgeInsets.all(30),
+                        child: Text(res.message,
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                                color: AppColors.orange,
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600)))
+                    : ListView.builder(
+                        shrinkWrap: true,
+                        padding: const EdgeInsets.fromLTRB(20, 8, 20, 8),
+                        itemCount: res.candidates.length,
+                        itemBuilder: (_, i) => _row(res.candidates[i], i, p),
+                      ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 4, 20, 14),
+            child: Text(
+                'Scan or Enter = search  ·  ↑ ↓ = choose a receipt  ·  Enter on the empty box = open it  ·  Esc = close',
+                style: TextStyle(color: C.textMuted, fontSize: 10.5)),
+          ),
+        ]),
+      ),
+    );
+  }
+
+  Widget _row(ReturnCandidate c, int i, ProductModel? scanned) {
+    final sale = c.sw.sale;
+    final selected = i == _sel;
+    final done = c.left <= 0;
+    final names = c.sw.items
+        .where((x) => x.quantity > 0)
+        .map((x) => '${x.productName} ×${fmtQty(x.quantity)}')
+        .join(', ');
+    return GestureDetector(
+      onTap: done ? null : () => _open(c),
+      child: Opacity(
+        opacity: done ? 0.55 : 1,
+        child: Container(
+          margin: const EdgeInsets.only(bottom: 8),
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: selected ? AppColors.red.withOpacity(0.07) : C.bg,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(
+                color: selected ? AppColors.red : C.cardBorder,
+                width: selected ? 1.6 : 1),
+          ),
+          child: Row(children: [
+            Expanded(
+              child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                Row(children: [
+                  Text(sale.invoiceNo,
+                      style: TextStyle(
+                          color: C.text,
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w800)),
+                  const SizedBox(width: 8),
+                  Text(_fmtDateTime(sale.createdAt),
+                      style: TextStyle(color: C.textSub, fontSize: 11.5)),
+                ]),
+                const SizedBox(height: 3),
+                Text(
+                    '${c.sw.customer?.name ?? 'Walk-in'}  ·  ${sale.paymentMethod}  ·  Total Rs ${_fmt(sale.total)}',
+                    style: TextStyle(color: C.textSub, fontSize: 11.5)),
+                const SizedBox(height: 3),
+                Text(names,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: C.textMuted, fontSize: 11)),
+                const SizedBox(height: 4),
+                Text(
+                    done
+                        ? 'Already fully returned'
+                        : 'Sold ${fmtQty(c.sold)}'
+                            '${c.returned > 0 ? '  ·  Returned ${fmtQty(c.returned)}' : ''}'
+                            '  ·  Can return ${fmtQty(c.left)}',
+                    style: TextStyle(
+                        color: done ? C.textMuted : AppColors.green,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700)),
+              ]),
+            ),
+            const SizedBox(width: 10),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+              decoration: BoxDecoration(
+                  color: done ? C.card : AppColors.red,
+                  borderRadius: BorderRadius.circular(8)),
+              child: Text('Return',
+                  style: TextStyle(
+                      color: done ? C.textMuted : Colors.white,
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700)),
+            ),
+          ]),
+        ),
+      ),
+    );
   }
 }
 

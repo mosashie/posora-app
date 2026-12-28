@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 
 import 'package:posora/src/services/label_service.dart';
+import 'package:posora/src/views/stock/label_design_picker.dart';
 import 'package:posora/src/theme/ai_app_theme.dart';
 
 Future<void> showPrintLabelsDialog({
@@ -60,9 +61,10 @@ class _PrintLabelsDialog extends StatefulWidget {
 class _PrintLabelsDialogState extends State<_PrintLabelsDialog> {
   late final _copiesCtrl = TextEditingController(
       text: widget.initialCopies.clamp(1, 1000).toString());
-  LabelLayout _layout = LabelLayout.roll50x30;
-  bool _showPrice = true;
-  bool _showStore = true;
+  LabelLayout _layout = LabelService.instance.defaultLayout;
+  final LabelDesign _design = LabelService.instance.currentDesign;
+  bool _showPrice = LabelService.instance.defaultShowPrice;
+  bool _showStore = LabelService.instance.defaultShowStore;
   bool _busy = false;
 
   @override
@@ -90,7 +92,10 @@ class _PrintLabelsDialogState extends State<_PrintLabelsDialog> {
       ];
 
   LayoutChoice get _choice => LayoutChoice(
-      layout: _layout, showPrice: _showPrice, showStore: _showStore);
+      layout: _layout,
+      showPrice: _showPrice,
+      showStore: _showStore,
+      design: _design);
 
   Future<void> _run(Future<void> Function() job) async {
     setState(() => _busy = true);
@@ -223,6 +228,8 @@ class _PrintLabelsDialogState extends State<_PrintLabelsDialog> {
                   ]),
                 ),
               ]),
+
+              LabelDesignInfo(design: _design),
 
               _title('LABEL SIZE'),
               Wrap(spacing: 8, runSpacing: 8, children: [

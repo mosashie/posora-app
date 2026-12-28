@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 import 'package:posora/src/controllers/settings_controller.dart';
+import 'package:posora/src/services/touch_mode_service.dart';
+import 'package:posora/src/views/settings/shortcuts_section.dart';
 import 'package:posora/src/theme/ai_app_theme.dart';
 import 'package:posora/src/views/lan/lan_settings_section.dart';
 import 'package:posora/src/views/settings/price_code_section.dart';
@@ -477,6 +479,16 @@ class _PosSection extends StatelessWidget {
         color: AppColors.green,
       ),
       Obx(() => Column(children: [
+            // Touch mode (saved on this computer only)
+            _toggleRow(
+              'Touch mode',
+              'ON: an on-screen keyboard shows when you tap a box (touch '
+                  'screen). OFF: use the keyboard — scan, type price, Enter, '
+                  'Enter. Saved on this computer only.',
+              Icons.touch_app_rounded,
+              TouchModeService.instance.enabled.value,
+              (v) => TouchModeService.instance.set(v),
+            ),
             // Tax
             _toggleRow(
               'Enable GST / Tax',
@@ -552,6 +564,7 @@ class _PosSection extends StatelessWidget {
               ),
             ],
           ])),
+      const PosShortcutsSection(),
     ]);
   }
 }

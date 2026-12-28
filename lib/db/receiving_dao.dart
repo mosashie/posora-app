@@ -11,7 +11,8 @@
 import 'package:posora/db/database_helper.dart';
 import 'package:posora/src/models/app_models.dart';
 import 'package:posora/src/models/receiving_models.dart';
-import 'package:posora/src/utils/barcode_utils.dart';
+import 'package:posora/src/utils/article_barcode.dart';
+import 'barcode_dao.dart';
 import 'package:posora/utils/utils.dart';
 import 'package:sqflite/sqflite.dart';
 
@@ -139,11 +140,30 @@ class ReceivingDao {
     }
 
     late ReceiveResult result;
+    var colourChanged = false;
 
     await db.transaction((txn) async {
       await _attachExisting(txn, plans);
 
-      final usedBarcodes = await _usedColumn(txn, 'barcode');
+      // Barcodes AND old alternate barcodes both count as used.
+      final usedBarcodes = await BarcodeDao.instance.usedBarcodes(txn);
+      final customColours = await BarcodeDao.instance.customColours(txn);
+      final articleCodes = await BarcodeDao.instance.articleCodeMap(txn);
+      final usedArticleCodes = await BarcodeDao.instance.usedArticleCodes(txn);
+
+      /// One 8-digit code per article (same for every colour and size).
+      String articleCodeOf(VariantPlan p) {
+        final k = p.articleNo.trim().toLowerCase();
+        return articleCodes.putIfAbsent(k, () {
+          final c = ArticleBarcode.newArticleCode(usedArticleCodes);
+          usedArticleCodes.add(c);
+          return c;
+        });
+      }
+
+      // A manufacturer barcode typed in the review step is kept as an
+      // alternate barcode, so scanning it still finds the product.
+      final typedAlias = <String, String>{}; // variant key → typed barcode
       final now = DateTime.now();
       final nowIso = now.toIso8601String();
       final receiptId = newId();
@@ -158,12 +178,19 @@ class ReceivingDao {
                 '(${p.articleNo} ${p.color} ${p.size}).');
           }
           usedBarcodes.add(typed);
-          return typed;
+          typedAlias[p.key] = typed;
         }
-        final code = BarcodeUtils.generateEan13(usedBarcodes);
+        // New format:  12341234-GY-31
+        final base = ArticleBarcode.build(
+            articleCodeOf(p), p.color, p.size, customColours);
+        final code = ArticleBarcode.unique(base, usedBarcodes);
         usedBarcodes.add(code);
         return code;
       }
+
+      // Colours typed here join the shop's colour list automatically.
+      colourChanged = await BarcodeDao.instance
+          .rememberColours(txn, plans.map((p) => p.color));
 
       final saved = <String, ProductModel>{}; // key → product after save
       var newCount = 0, updatedCount = 0;
@@ -181,6 +208,8 @@ class ReceivingDao {
             costPrice: p.cost > 0 ? p.cost : old.costPrice,
             price: p.price > 0 ? p.price : old.price,
             barcode: old.barcode.isEmpty ? pickBarcode(p) : old.barcode,
+            articleCode:
+                old.articleCode.isEmpty ? articleCodeOf(p) : old.articleCode,
             brand: old.brand.isEmpty ? p.brand : old.brand,
             gender: old.gender.isEmpty ? p.gender : old.gender,
             sku: old.sku.isEmpty ? p.sku : old.sku,
@@ -211,12 +240,17 @@ class ReceivingDao {
             brand: p.brand,
             gender: p.gender,
             sku: p.sku,
+            articleCode: articleCodeOf(p),
           );
           await txn.insert('products', product.toMap(),
               conflictAlgorithm: ConflictAlgorithm.abort);
           newCount++;
         }
         saved[p.key] = product;
+        final alias = typedAlias[p.key];
+        if (alias != null) {
+          await BarcodeDao.instance.addAlias(txn, alias, product.id);
+        }
 
         await txn.insert('stock_movements', {
           'id': newId(),
@@ -308,6 +342,7 @@ class ReceivingDao {
       );
     });
 
+    if (colourChanged) DatabaseHelper.instance.notifyChange('app_kv');
     DatabaseHelper.instance.notifyChange('products');
     DatabaseHelper.instance.notifyChange('stock_receipts');
     if (req.addToSupplierBalance) {

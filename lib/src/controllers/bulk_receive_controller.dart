@@ -11,6 +11,7 @@ import 'package:posora/db/receiving_dao.dart';
 import 'package:posora/src/controllers/pos_controller.dart';
 import 'package:posora/src/controllers/product_controller.dart';
 import 'package:posora/src/controllers/supplier_controller.dart';
+import 'package:posora/src/models/app_models.dart' show ProductModel;
 import 'package:posora/src/models/receiving_models.dart';
 import 'package:posora/src/theme/ai_app_theme.dart';
 import 'package:posora/src/views/stock/label_batch_dialog.dart';
@@ -36,6 +37,11 @@ class BulkReceiveController extends GetxController {
 
   final saving = false.obs;
 
+  /// carton id → true while its details are hidden (arrow on the carton).
+  final collapsed = <String, bool>{}.obs;
+
+  void toggleCarton(DraftCarton c) => collapsed[c.id] = !(collapsed[c.id] == true);
+
   @override
   void onInit() {
     super.onInit();
@@ -54,6 +60,7 @@ class BulkReceiveController extends GetxController {
 
   void _newDraft() {
     cartons.clear();
+    collapsed.clear();
     addCarton();
   }
 
@@ -91,9 +98,78 @@ class BulkReceiveController extends GetxController {
   }
 
   void addCarton() {
+    // the cartons that are done fold up, so the new one is easy to reach
+    for (final old in cartons) {
+      collapsed[old.id] = true;
+    }
     final c = DraftCarton();
     c.articles.add(_newArticle());
     cartons.add(c);
+  }
+
+  // ── Old article → new receipt (Products → Scan → Receive stock) ──────────
+
+  static bool _blank(DraftArticle a) =>
+      a.articleNo.trim().isEmpty &&
+      a.name.trim().isEmpty &&
+      a.brand.trim().isEmpty &&
+      a.totalQty == 0 &&
+      a.colours.every((c) => c.name.trim().isEmpty);
+
+  /// Puts an article that is already in the shop into the draft with all its
+  /// old details (article no., brand, name, category, gender, prices, sizes
+  /// and colours). Only the quantities are left to type.
+  void prefillFromArticle(List<ProductModel> variants) {
+    if (variants.isEmpty) return;
+    final latest = variants.reduce((a, b) => a.updatedAt.isAfter(b.updatedAt) ? a : b);
+    final first = variants.first;
+
+    final a = DraftArticle();
+    a.articleNo = first.article.trim();
+    a.brand = latest.brand.trim();
+
+    var base = latest.name;
+    for (final t in [latest.size.trim(), latest.color.trim()]) {
+      if (t.isNotEmpty && base.endsWith(' - $t')) {
+        base = base.substring(0, base.length - t.length - 3);
+      }
+    }
+    if (a.brand.isNotEmpty &&
+        base.toLowerCase().startsWith(a.brand.toLowerCase())) {
+      base = base.substring(a.brand.length).trim();
+    }
+    a.name = base.trim();
+
+    a.categoryId = latest.categoryId;
+    if (genders.contains(latest.gender)) a.gender = latest.gender;
+    a.cost = latest.costPrice;
+    a.price = latest.price;
+
+    final sizes = <String>{
+      for (final p in variants)
+        if (p.size.trim().isNotEmpty) p.size.trim()
+    }.toList()
+      ..sort(compareSizes);
+    a.sizes = sizes;
+
+    final seen = <String>{};
+    for (final p in variants) {
+      final n = p.color.trim();
+      if (n.isEmpty || !seen.add(n.toLowerCase())) continue;
+      a.colours.add(DraftColour()..name = n);
+    }
+    if (a.colours.isEmpty) a.colours.add(DraftColour());
+
+    if (cartons.length == 1 &&
+        cartons.first.articles.length == 1 &&
+        _blank(cartons.first.articles.first)) {
+      cartons.first.articles[0] = a; // still the empty first line → replace
+    } else {
+      cartons.last.articles.add(a);
+      collapsed[cartons.last.id] = false;
+    }
+    cartons.refresh();
+    touch();
   }
 
   void removeCarton(DraftCarton c) {

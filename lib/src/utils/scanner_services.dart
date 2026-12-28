@@ -22,6 +22,10 @@ class ScannerService extends GetxService {
   static ScannerService get to => Get.find();
 
   String _buffer = '';
+  // The key that may turn out to be the FIRST character of a scan: it is
+  // typed normally (it looks like a slow key), and joins the scan when the
+  // next key follows within the scanner gap.
+  String _first = '';
   DateTime? _lastKey;
 
   /// Gap between two keys that is fast enough to be a scanner.
@@ -62,26 +66,38 @@ class ScannerService extends GetxService {
   void setListener(void Function(String)? fn,
       {bool passThroughTextFields = false, FocusNode? scanField}) {
     _buffer = '';
+    _first = '';
     _lastKey = null;
     _listener = fn;
     _passThroughTextFields = passThroughTextFields;
     _scanField = scanField;
   }
 
-  /// The screen that owns scanning (POS) registers itself here while visible.
+  Object? _defaultOwner;
+
+  /// The screen that owns scanning (POS, Products) registers itself here
+  /// while visible. Pass [owner] (the State) so that the screen being
+  /// replaced cannot clear the registration of the screen that replaced it
+  /// (Flutter builds the new screen BEFORE it disposes the old one).
   void setDefault(void Function(String)? fn,
-      {bool passThroughTextFields = false, FocusNode? scanField}) {
+      {bool passThroughTextFields = false,
+      FocusNode? scanField,
+      Object? owner}) {
     _defaultListener = fn;
     _defaultPassThrough = passThroughTextFields;
     _defaultScanField = scanField;
+    _defaultOwner = owner;
     restoreDefault();
   }
 
-  /// The screen is gone: nobody scans any more.
-  void clearDefault() {
+  /// The screen is gone: nobody scans any more (unless another screen has
+  /// registered since — then [owner] no longer matches and nothing happens).
+  void clearDefault({Object? owner}) {
+    if (owner != null && _defaultOwner != owner) return;
     _defaultListener = null;
     _defaultPassThrough = false;
     _defaultScanField = null;
+    _defaultOwner = null;
     setListener(null);
   }
 
@@ -90,9 +106,15 @@ class ScannerService extends GetxService {
   void restoreDefault() => setListener(_defaultListener,
       passThroughTextFields: _defaultPassThrough, scanField: _defaultScanField);
 
+  // Text boxes where a scan must still work (the price box in the POS cart:
+  // the cashier scans the next shoe while the price of the last one is open).
+  final Set<FocusNode> _scanOk = {};
+  void allowScanIn(FocusNode n) => _scanOk.add(n);
+  void disallowScanIn(FocusNode n) => _scanOk.remove(n);
+
   bool _typingInOtherField() {
     final f = FocusManager.instance.primaryFocus;
-    if (f == null || f == _scanField) return false;
+    if (f == null || f == _scanField || _scanOk.contains(f)) return false;
     final ctx = f.context;
     if (ctx == null) return false;
     return ctx.findAncestorWidgetOfExactType<EditableText>() != null;
@@ -105,6 +127,7 @@ class ScannerService extends GetxService {
 
     if (_passThroughTextFields && _typingInOtherField()) {
       _buffer = '';
+      _first = '';
       _lastKey = null;
       return false;
     }
@@ -122,6 +145,7 @@ class ScannerService extends GetxService {
         key == LogicalKeyboardKey.numpadEnter) {
       final code = _buffer.trim();
       _buffer = '';
+      _first = '';
       _lastKey = null;
       if (code.length >= _minLength) {
         fn(code);
@@ -132,6 +156,7 @@ class ScannerService extends GetxService {
 
     if (key == LogicalKeyboardKey.escape) {
       _buffer = '';
+      _first = '';
       _lastKey = null;
       return false;
     }
@@ -141,12 +166,16 @@ class ScannerService extends GetxService {
     _lastKey = now;
 
     if (gap <= _gap || (_buffer.isNotEmpty && gap <= _maxGap)) {
+      if (_buffer.isEmpty && _first.isNotEmpty) _buffer = _first;
+      _first = '';
       _buffer += char;
       return true; // consume so it doesn't type into search/other fields
     }
 
-    // Slow keypress = normal typing, not a scan
+    // Slow keypress = normal typing, not a scan. Remember it: a scan starts
+    // with it when the next key follows at once.
     _buffer = '';
+    _first = char;
     return false;
   }
 }

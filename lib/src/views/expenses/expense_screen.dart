@@ -2,19 +2,29 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 import 'package:posora/src/controllers/expense_controller.dart';
+import 'package:posora/src/controllers/staff_controller.dart';
+import 'package:posora/src/views/expenses/staff_views.dart';
 import 'package:posora/src/theme/ai_app_theme.dart';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //  ExpensesBody
 // ═══════════════════════════════════════════════════════════════════════════════
 
-class ExpensesScreen extends StatelessWidget {
+class ExpensesScreen extends StatefulWidget {
   ExpensesScreen({super.key});
+
+  @override
+  State<ExpensesScreen> createState() => _ExpensesScreenState();
+}
+
+class _ExpensesScreenState extends State<ExpensesScreen> {
+  int _section = 0; // 0 expenses · 1 staff · 2 bills
 
   @override
   Widget build(BuildContext context) {
     // Controller already registered by AppShell
     Get.find<ExpenseController>();
+    final staff = StaffController.ensure();
 
     return Container(
       color: C.bg,
@@ -22,13 +32,68 @@ class ExpensesScreen extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           _Toolbar(),
-          _SummaryRow(),
-          _CategoryTabs(),
-          Divider(color: C.cardBorder, height: 1),
-          _TableHeader(),
-          Divider(color: C.cardBorder, height: 1),
-          Expanded(child: _ExpenseList()),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(24, 0, 24, 12),
+            child: Obx(() {
+              final n = staff.billsNeedingAttention;
+              return Row(children: [
+                _section_(0, '💰  Expenses', null),
+                const SizedBox(width: 8),
+                _section_(1, '👥  Staff & Salary', null),
+                const SizedBox(width: 8),
+                _section_(2, '🧾  Monthly Bills', n > 0 ? n : null),
+              ]);
+            }),
+          ),
+          if (_section == 0) ...[
+            _SummaryRow(),
+            const QuickExpenseBar(),
+            _CategoryTabs(),
+            Divider(color: C.cardBorder, height: 1),
+            _TableHeader(),
+            Divider(color: C.cardBorder, height: 1),
+            Expanded(child: _ExpenseList()),
+          ] else if (_section == 1)
+            const Expanded(child: StaffTab())
+          else
+            const Expanded(child: BillsTab()),
         ],
+      ),
+    );
+  }
+
+  Widget _section_(int i, String label, int? badge) {
+    final on = _section == i;
+    return GestureDetector(
+      onTap: () => setState(() => _section = i),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
+        decoration: BoxDecoration(
+          color: on ? AppColors.primary : C.card,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: on ? AppColors.primary : C.cardBorder),
+        ),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          Text(label,
+              style: TextStyle(
+                  color: on ? Colors.white : C.text,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600)),
+          if (badge != null) ...[
+            const SizedBox(width: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+              decoration: BoxDecoration(
+                  color: AppColors.red,
+                  borderRadius: BorderRadius.circular(10)),
+              child: Text('$badge',
+                  style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w800)),
+            ),
+          ],
+        ]),
       ),
     );
   }

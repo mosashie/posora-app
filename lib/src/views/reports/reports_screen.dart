@@ -87,7 +87,7 @@ class _PeriodSelector extends StatelessWidget {
               children: ReportPeriod.values.map((p) {
                 final isActive = ctrl.selectedPeriod.value == p;
                 return GestureDetector(
-                  onTap: () => ctrl.selectedPeriod.value = p,
+                  onTap: () => ctrl.selectPeriod(p),
                   child: AnimatedContainer(
                     duration: const Duration(milliseconds: 160),
                     padding:

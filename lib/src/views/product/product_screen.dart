@@ -6,6 +6,9 @@ import 'package:posora/src/models/app_models.dart';
 import 'package:posora/src/models/user_model.dart';
 
 import 'package:posora/src/theme/ai_app_theme.dart';
+import 'package:posora/src/utils/scanner_services.dart';
+import 'package:posora/src/views/product/product_scan_tab.dart';
+import 'package:posora/src/views/product/product_settings_tab.dart';
 import 'package:posora/src/views/product/category_from_sheet.dart';
 import 'package:posora/src/views/product/print_labels_dialog.dart';
 import 'package:posora/src/views/stock/bulk_receive_screen.dart';
@@ -13,12 +16,41 @@ import 'package:posora/src/views/product/product_from_sheet.dart';
 import 'package:posora/src/views/supplier/supplier_order_tab.dart';
 
 // ✅ Body only — AppShell provides sidebar + header
-class ProductsScreen extends StatelessWidget {
-  ProductsScreen({super.key});
+//
+// Tabs:  Scan · Products · Categories · Settings
+// (selectedTab: 0 = Scan, 1 = Products, 2 = Categories, 3 = Settings)
+class ProductsScreen extends StatefulWidget {
+  const ProductsScreen({super.key});
+
+  @override
+  State<ProductsScreen> createState() => _ProductsScreenState();
+}
+
+class _ProductsScreenState extends State<ProductsScreen> {
+  @override
+  void initState() {
+    super.initState();
+    // A scan anywhere on this page opens the article on the Scan tab.
+    // Typing in other boxes (search, forms) is never touched.
+    ScanLookup.instance.start();
+    ScanLookup.instance.clear(); // the Scan tab always starts empty
+    ScannerService.to.setDefault(ScanLookup.instance.onScan,
+        passThroughTextFields: true,
+        scanField: ScanLookup.instance.scanFocus,
+        owner: this);
+  }
+
+  @override
+  void dispose() {
+    ScannerService.to.clearDefault(owner: this);
+    ScanLookup.instance.stop();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     final ctrl = Get.find<ProductsController>();
+    final canEdit = AuthController.to.can(Perm.productsEdit);
 
     return Container(
       color: C.bg,
@@ -28,25 +60,50 @@ class ProductsScreen extends StatelessWidget {
           Container(
             color: C.bg,
             padding: const EdgeInsets.fromLTRB(24, 0, 24, 0),
-            child: Obx(() => Row(
-                  children: [
-                    _Tab(label: 'Products', index: 0, ctrl: ctrl),
+            child: Obx(() {
+              final tab = ctrl.selectedTab.value;
+              return Row(
+                children: [
+                  _Tab(
+                      label: 'Scan',
+                      index: kProductScanTab,
+                      ctrl: ctrl,
+                      icon: Icons.qr_code_scanner_rounded),
+                  const SizedBox(width: 4),
+                  _Tab(label: 'Products', index: kProductListTab, ctrl: ctrl),
+                  const SizedBox(width: 4),
+                  _Tab(
+                      label: 'Categories',
+                      index: kProductCategoriesTab,
+                      ctrl: ctrl),
+                  if (canEdit) ...[
                     const SizedBox(width: 4),
-                    _Tab(label: 'Categories', index: 1, ctrl: ctrl),
-                    const Spacer(),
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 8),
-                      child: ctrl.selectedTab.value == 0
-                          ? _productActions(context, ctrl)
-                          : _categoryAction(context),
-                    ),
+                    _Tab(
+                        label: 'Settings',
+                        index: kProductSettingsTab,
+                        ctrl: ctrl,
+                        icon: Icons.tune_rounded),
                   ],
-                )),
+                  const Spacer(),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    child: tab == kProductListTab
+                        ? _productActions(context, ctrl)
+                        : tab == kProductCategoriesTab
+                            ? _categoryAction(context)
+                            : const SizedBox.shrink(),
+                  ),
+                ],
+              );
+            }),
           ),
           Divider(color: C.cardBorder, height: 1),
 
           // ── Quick stats ─────────────────────────────────────────────────
-          Obx(() => Padding(
+          Obx(() => (ctrl.selectedTab.value != kProductListTab &&
+                  ctrl.selectedTab.value != kProductCategoriesTab)
+              ? const SizedBox.shrink()
+              : Padding(
                 padding: const EdgeInsets.fromLTRB(24, 10, 24, 4),
                 child: Row(children: [
                   _chip('${ctrl.products.length} Products', AppColors.primary),
@@ -64,9 +121,20 @@ class ProductsScreen extends StatelessWidget {
 
           // ── Body ────────────────────────────────────────────────────────
           Expanded(
-            child: Obx(() => ctrl.selectedTab.value == 0
-                ? _ProductsList()
-                : _CategoriesGrid()),
+            child: Obx(() {
+              switch (ctrl.selectedTab.value) {
+                case kProductListTab:
+                  return _ProductsList();
+                case kProductCategoriesTab:
+                  return _CategoriesGrid();
+                case kProductSettingsTab:
+                  return canEdit
+                      ? const ProductSettingsTab()
+                      : const ProductScanTab();
+                default:
+                  return const ProductScanTab();
+              }
+            }),
           ),
         ],
       ),
@@ -108,9 +176,6 @@ class ProductsScreen extends StatelessWidget {
                 () => Get.to(() => const BulkReceiveScreen())),
           ],
           if (AuthController.to.can(Perm.productsEdit)) ...[
-            const SizedBox(width: 10),
-            _outlineBtn('Generate barcodes', Icons.qr_code_2_rounded,
-                () => ctrl.generateMissingBarcodes()),
             const SizedBox(width: 10),
             _addBtn('+ Add Product', () => _openProductSheet(ctx)),
           ],
@@ -189,8 +254,13 @@ class _Tab extends StatelessWidget {
   final String label;
   final int index;
   final ProductsController ctrl;
+  final IconData? icon;
 
-  _Tab({required this.label, required this.index, required this.ctrl});
+  _Tab(
+      {required this.label,
+      required this.index,
+      required this.ctrl,
+      this.icon});
 
   @override
   Widget build(BuildContext context) {
@@ -208,12 +278,19 @@ class _Tab extends StatelessWidget {
             ),
           ),
         ),
-        child: Text(label,
-            style: TextStyle(
-              color: isActive ? AppColors.primary : C.textSub,
-              fontSize: 13,
-              fontWeight: isActive ? FontWeight.w600 : FontWeight.w400,
-            )),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          if (icon != null) ...[
+            Icon(icon,
+                size: 15, color: isActive ? AppColors.primary : C.textSub),
+            const SizedBox(width: 6),
+          ],
+          Text(label,
+              style: TextStyle(
+                color: isActive ? AppColors.primary : C.textSub,
+                fontSize: 13,
+                fontWeight: isActive ? FontWeight.w600 : FontWeight.w400,
+              )),
+        ]),
       ),
     );
   }

@@ -4,6 +4,7 @@
 import 'package:posora/src/models/app_models.dart';
 import 'package:sqflite/sqflite.dart';
 
+import 'barcode_dao.dart';
 import 'database_helper.dart';
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -177,7 +178,11 @@ class ProductDao {
           whereArgs: [c],
           limit: 1);
     }
-    return rows.isEmpty ? null : ProductModel.fromMap(rows.first);
+    if (rows.isEmpty) {
+      // an old barcode kept after the product got the new format
+      return BarcodeDao.instance.findByAlias(db, c);
+    }
+    return ProductModel.fromMap(rows.first);
   }
 
   Future<List<ProductModel>> getLowStock() async {
@@ -189,13 +194,16 @@ class ProductDao {
 
   Future<void> insert(ProductModel p) async {
     final db = await _db;
-    await db.insert('products', p.toMap(),
+    final code = await BarcodeDao.instance.ensureArticleCode(db, p);
+    await db.insert('products', p.copyWith(articleCode: code).toMap(),
         conflictAlgorithm: ConflictAlgorithm.replace);
   }
 
   Future<void> update(ProductModel p) async {
     final db = await _db;
-    await db.update('products', p.toMap(), where: 'id = ?', whereArgs: [p.id]);
+    final code = await BarcodeDao.instance.ensureArticleCode(db, p);
+    await db.update('products', p.copyWith(articleCode: code).toMap(),
+        where: 'id = ?', whereArgs: [p.id]);
   }
 
   Future<void> updateStock(String id, double newStock) async {
@@ -497,6 +505,28 @@ class SaleDao {
     final db = await _db;
     final rows =
         await db.query('sales', where: 'id = ?', whereArgs: [id], limit: 1);
+    return rows.isEmpty ? null : SaleModel.fromMap(rows.first);
+  }
+
+  /// Sales (not returns) that contain [productId], newest first.
+  Future<List<SaleModel>> salesWithProduct(String productId,
+      {int limit = 30}) async {
+    final db = await _db;
+    final rows = await db.rawQuery('''
+      SELECT DISTINCT s.* FROM sales s
+      JOIN sale_items si ON si.sale_id = s.id
+      WHERE si.product_id = ? AND s.total >= 0 AND si.quantity > 0
+      ORDER BY s.created_at DESC LIMIT ?
+    ''', [productId, limit]);
+    return rows.map(SaleModel.fromMap).toList();
+  }
+
+  /// One sale by its invoice number (any capitals), or null.
+  Future<SaleModel?> getByInvoiceNo(String invoiceNo) async {
+    final db = await _db;
+    final rows = await db.rawQuery(
+        'SELECT * FROM sales WHERE UPPER(invoice_no) = UPPER(?) LIMIT 1',
+        [invoiceNo.trim()]);
     return rows.isEmpty ? null : SaleModel.fromMap(rows.first);
   }
 

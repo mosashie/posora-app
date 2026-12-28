@@ -19,7 +19,7 @@ class ExpenseController extends GetxController {
   final expenses = <ExpenseModel>[].obs;
   final selectedCategory = Rxn<ExpenseCategory>();
   final searchQuery = ''.obs;
-  final selectedMonth = DateTime(2026, 4).obs;
+  final selectedMonth = DateTime(DateTime.now().year, DateTime.now().month).obs;
   final isLoading = false.obs;
 
   final searchController = TextEditingController();

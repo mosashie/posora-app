@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -6,7 +8,11 @@ import 'package:posora/src/controllers/pos_controller.dart';
 import 'package:posora/src/models/app_models.dart';
 import 'package:posora/src/theme/ai_app_theme.dart';
 import 'package:posora/src/utils/scanner_services.dart';
+import 'package:posora/src/views/pos/pos_article_card.dart';
+import 'package:posora/src/views/widget/touch_keyboard.dart';
+
 import 'package:posora/src/services/price_code_service.dart';
+import 'package:posora/src/services/shortcut_service.dart';
 import 'package:posora/src/utils/recipe_services.dart' show ReceiptService;
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -20,38 +26,106 @@ class PosScreen extends StatefulWidget {
 }
 
 class _PosScreenState extends State<PosScreen> {
+  Timer? _shortcutTimer;
+  DateTime _lastKey = DateTime(2000);
+
+  /// Shortcuts (keys chosen in Settings; default H hold · D discount ·
+  /// R recall · / search).  They work while the cursor is NOT in a text box (or
+  /// with Alt held, anywhere). A scanner types letters too, so the action
+  /// waits a moment and is dropped if more keys follow.
+  bool _onShortcutKey(KeyEvent e) {
+    if (e is! KeyDownEvent) return false;
+    final now = DateTime.now();
+    final fast = now.difference(_lastKey).inMilliseconds < 120;
+    _lastKey = now;
+    _shortcutTimer?.cancel();
+    if (fast || !mounted) return false;
+
+    final hw = HardwareKeyboard.instance;
+    if (hw.isControlPressed || hw.isMetaPressed) return false;
+    final route = ModalRoute.of(context);
+    if (route != null && !route.isCurrent) return false;
+
+    final pos = Get.find<PosController>();
+    if (pos.anyModalOpen) return false;
+
+    final f = FocusManager.instance.primaryFocus;
+    final inText =
+        f?.context?.findAncestorWidgetOfExactType<EditableText>() != null;
+    if (inText && !hw.isAltPressed) return false;
+
+    final k = e.logicalKey;
+    VoidCallback? action;
+    final act = ShortcutService.instance.actionFor(k);
+    if (act == PosAction.hold) {
+      action = pos.shortcutHold;
+    } else if (act == PosAction.discount) {
+      action = pos.shortcutDiscount;
+    } else if (act == PosAction.recall) {
+      action = pos.openHeld;
+    } else if (act == PosAction.search) {
+      action = pos.searchFocus.requestFocus;
+    }
+    if (action == null) return false;
+    final run = action;
+    _shortcutTimer = Timer(const Duration(milliseconds: 160), () {
+      if (mounted && !pos.anyModalOpen) run();
+    });
+    return true; // the letter itself is not typed anywhere
+  }
+
   @override
   void initState() {
     super.initState();
+    HardwareKeyboard.instance.addHandler(_onShortcutKey);
     final pos = Get.find<PosController>();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final c = FocusManager.instance.primaryFocus?.context;
+      if (c == null ||
+          c.findAncestorWidgetOfExactType<EditableText>() == null) {
+        pos.posFocus.requestFocus();
+      }
+    });
     // Scanning works while the product search box (or nothing) has focus;
     // typing in other fields (customer name, phone ...) is never touched.
     ScannerService.to.setDefault(pos.onScanResult,
-        passThroughTextFields: true, scanField: pos.searchFocus);
+        passThroughTextFields: true, scanField: pos.searchFocus, owner: this);
   }
 
   @override
   void dispose() {
-    ScannerService.to.clearDefault();
+    _shortcutTimer?.cancel();
+    HardwareKeyboard.instance.removeHandler(_onShortcutKey);
+    ScannerService.to.clearDefault(owner: this);
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    return Stack(
-      children: [
-        LayoutBuilder(builder: (_, c) {
-          if (c.maxWidth < 800) return const _NarrowLayout();
-          return Row(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+    return Focus(
+      focusNode: Get.find<PosController>().posFocus,
+      child: Column(children: [
+        Expanded(
+          child: Stack(
             children: [
-              Expanded(flex: 3, child: _ProductPanel()),
-              SizedBox(width: 360, child: _CartPanel()),
+              LayoutBuilder(builder: (_, c) {
+                if (c.maxWidth < 800) return const _NarrowLayout();
+                return Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Expanded(flex: 3, child: _ProductPanel()),
+                    SizedBox(width: 380, child: _CartPanel()),
+                  ],
+                );
+              }),
+              const _ModalLayer(),
             ],
-          );
-        }),
-        const _ModalLayer(),
-      ],
+          ),
+        ),
+        // Touch mode: on-screen keyboard (nothing when Touch mode is off)
+        const TouchKeyboardBar(),
+      ]),
     );
   }
 }
@@ -111,35 +185,46 @@ class _ProductPanel extends StatelessWidget {
           padding: const EdgeInsets.fromLTRB(16, 14, 16, 10),
           child: Row(children: [
             Expanded(
-              child: TextField(
-                controller: ctrl.searchController,
-                focusNode: ctrl.searchFocus,
-                onChanged: ctrl.onSearchChanged,
-                style: TextStyle(color: C.text, fontSize: 13),
-                decoration: InputDecoration(
-                  hintText: 'Search or scan barcode...',
-                  hintStyle: TextStyle(color: C.textMuted, fontSize: 13),
-                  prefixIcon:
-                      Icon(Icons.search_rounded, color: C.textSub, size: 18),
-                  suffixIcon: Obx(() => ctrl.searchQuery.value.isNotEmpty
-                      ? GestureDetector(
-                          onTap: ctrl.clearSearch,
-                          child: Icon(Icons.close_rounded,
-                              color: C.textSub, size: 15))
-                      : const SizedBox.shrink()),
-                  filled: true,
-                  fillColor: C.card,
-                  contentPadding: const EdgeInsets.symmetric(vertical: 10),
-                  border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(10),
-                      borderSide: BorderSide(color: C.cardBorder)),
-                  enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(10),
-                      borderSide: BorderSide(color: C.cardBorder)),
-                  focusedBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(10),
-                      borderSide: const BorderSide(
-                          color: AppColors.primary, width: 1.5)),
+              child: Focus(
+                onKeyEvent: (n, e) {
+                  if (e is KeyDownEvent &&
+                      e.logicalKey == LogicalKeyboardKey.escape) {
+                    ctrl.posFocus.requestFocus();
+                    return KeyEventResult.handled;
+                  }
+                  return KeyEventResult.ignored;
+                },
+                child: TextField(
+                  controller: ctrl.searchController,
+                  focusNode: ctrl.searchFocus,
+                  onChanged: ctrl.onSearchChanged,
+                  onEditingComplete: ctrl.addFirstSearchResult,
+                  style: TextStyle(color: C.text, fontSize: 13),
+                  decoration: InputDecoration(
+                    hintText: 'Search or scan barcode...',
+                    hintStyle: TextStyle(color: C.textMuted, fontSize: 13),
+                    prefixIcon:
+                        Icon(Icons.search_rounded, color: C.textSub, size: 18),
+                    suffixIcon: Obx(() => ctrl.searchQuery.value.isNotEmpty
+                        ? GestureDetector(
+                            onTap: ctrl.clearSearch,
+                            child: Icon(Icons.close_rounded,
+                                color: C.textSub, size: 15))
+                        : const SizedBox.shrink()),
+                    filled: true,
+                    fillColor: C.card,
+                    contentPadding: const EdgeInsets.symmetric(vertical: 10),
+                    border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10),
+                        borderSide: BorderSide(color: C.cardBorder)),
+                    enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10),
+                        borderSide: BorderSide(color: C.cardBorder)),
+                    focusedBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10),
+                        borderSide: const BorderSide(
+                            color: AppColors.primary, width: 1.5)),
+                  ),
                 ),
               ),
             ),
@@ -167,48 +252,6 @@ class _ProductPanel extends StatelessWidget {
                 : const SizedBox.shrink()),
           ]),
         ),
-        // ── Filter chips: Scanned · All · Sold Today · categories ──────────
-        Obx(() => SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-              child: Row(
-                children: ctrl.filters.map((f) {
-                  final isSelected = ctrl.panelFilter.value == f.key;
-                  return GestureDetector(
-                    onTap: () => ctrl.setFilter(f.key),
-                    child: AnimatedContainer(
-                      duration: const Duration(milliseconds: 150),
-                      margin: const EdgeInsets.only(right: 8),
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 14, vertical: 7),
-                      decoration: BoxDecoration(
-                        color: isSelected ? AppColors.primary : C.card,
-                        borderRadius: BorderRadius.circular(20),
-                        border: Border.all(
-                            color:
-                                isSelected ? AppColors.primary : C.cardBorder,
-                            width: isSelected ? 1.5 : 1),
-                      ),
-                      child: Row(mainAxisSize: MainAxisSize.min, children: [
-                        if (f.key == 'scan') ...[
-                          Icon(Icons.qr_code_scanner_rounded,
-                              size: 14,
-                              color: isSelected ? Colors.white : C.textSub),
-                          const SizedBox(width: 5),
-                        ],
-                        Text(f.label,
-                            style: TextStyle(
-                                color: isSelected ? Colors.white : C.textSub,
-                                fontSize: 12,
-                                fontWeight: isSelected
-                                    ? FontWeight.w600
-                                    : FontWeight.w400)),
-                      ]),
-                    ),
-                  );
-                }).toList(),
-              ),
-            )),
         const Expanded(child: _ProductGrid()),
       ]),
     );
@@ -248,7 +291,6 @@ class _ProductGridState extends State<_ProductGrid> {
       } catch (_) {}
     }
 
-    _workers.add(ever(ctrl.panelFilter, top));
     _workers.add(ever(ctrl.searchQuery, top));
   }
 
@@ -277,8 +319,10 @@ class _ProductGridState extends State<_ProductGrid> {
       final scanView = ctrl.isScanView;
       final loading = ctrl.panelLoading.value;
       final more = ctrl.panelHasMore.value; // rebuild when it changes
-      WidgetsBinding.instance
-          .addPostFrameCallback((_) => _fillIfShort(more));
+      WidgetsBinding.instance.addPostFrameCallback((_) => _fillIfShort(more));
+
+      // After a scan the panel shows the article card (sizes, colours, left).
+      if (scanView) return const PosArticleCard();
 
       if (products.isEmpty) {
         if (!scanView && loading) {
@@ -287,17 +331,11 @@ class _ProductGridState extends State<_ProductGrid> {
         }
         return Center(
             child: Column(mainAxisSize: MainAxisSize.min, children: [
-          Icon(scanView ? Icons.qr_code_scanner_rounded : Icons.search_off_rounded,
-              size: 46, color: C.textMuted),
+          Icon(Icons.search_off_rounded, size: 46, color: C.textMuted),
           const SizedBox(height: 12),
-          Text(scanView ? 'Scan a product to add it to the cart' : 'No products found',
+          Text('No products found',
               style: TextStyle(
                   color: C.textSub, fontSize: 14, fontWeight: FontWeight.w600)),
-          if (scanView) ...[
-            const SizedBox(height: 6),
-            Text('Tap All, Sold Today or a category above to browse products',
-                style: TextStyle(color: C.textMuted, fontSize: 12)),
-          ],
         ]));
       }
 
@@ -415,8 +453,7 @@ class _ProductCardState extends State<_ProductCard>
                             if (qty > 0) ...[
                               const SizedBox(width: 6),
                               Container(
-                                constraints:
-                                    const BoxConstraints(minWidth: 20),
+                                constraints: const BoxConstraints(minWidth: 20),
                                 height: 20,
                                 padding:
                                     const EdgeInsets.symmetric(horizontal: 5),
@@ -567,7 +604,7 @@ class _CartPanel extends StatelessWidget {
         _CartHeader(),
         _CustomerSelector(),
         Divider(color: C.cardBorder, height: 1),
-        Expanded(child: _CartItems()),
+        const Expanded(child: _CartItems()),
         Divider(color: C.cardBorder, height: 1),
         _CartTotals(),
         _CheckoutButtons(),
@@ -595,7 +632,7 @@ class _CartHeader extends StatelessWidget {
         const Spacer(),
         Obx(() => ctrl.heldOrders.isNotEmpty
             ? GestureDetector(
-                onTap: () => _showHeldDialog(context, ctrl),
+                onTap: ctrl.openHeld,
                 child: Container(
                   margin: const EdgeInsets.only(right: 8),
                   padding:
@@ -636,81 +673,6 @@ class _CartHeader extends StatelessWidget {
                 ))),
       ]),
     );
-  }
-
-  void _showHeldDialog(BuildContext ctx, PosController ctrl) {
-    showDialog(
-        context: ctx,
-        builder: (_) => Dialog(
-              backgroundColor: Colors.transparent,
-              child: Container(
-                width: 340,
-                decoration: BoxDecoration(
-                    color: C.card,
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: C.cardBorder)),
-                child: Column(mainAxisSize: MainAxisSize.min, children: [
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(18, 16, 14, 14),
-                    child: Row(children: [
-                      Text('Held Orders',
-                          style: TextStyle(
-                              color: C.text,
-                              fontSize: 15,
-                              fontWeight: FontWeight.w700)),
-                      Spacer(),
-                      GestureDetector(
-                          onTap: () => Get.back(),
-                          child: Icon(Icons.close_rounded,
-                              color: C.textSub, size: 18)),
-                    ]),
-                  ),
-                  Divider(color: C.cardBorder, height: 1),
-                  Obx(() => Column(
-                        children: ctrl.heldOrders.asMap().entries.map((e) {
-                          final total =
-                              e.value.fold<double>(0, (s, i) => s + i.subtotal);
-                          return ListTile(
-                            leading: Container(
-                                width: 34,
-                                height: 34,
-                                decoration: BoxDecoration(
-                                    color: AppColors.orange.withOpacity(0.12),
-                                    borderRadius: BorderRadius.circular(8)),
-                                child: Center(
-                                    child: Text('${e.key + 1}',
-                                        style: TextStyle(
-                                            color: AppColors.orange,
-                                            fontWeight: FontWeight.w700)))),
-                            title: Text(
-                                'Sale #${e.key + 1} · ${e.value.length} items',
-                                style: TextStyle(color: C.text, fontSize: 13)),
-                            subtitle: Text('Rs ${total.toStringAsFixed(0)}',
-                                style:
-                                    TextStyle(color: C.textSub, fontSize: 12)),
-                            trailing: GestureDetector(
-                                onTap: () {
-                                  ctrl.recallHeld(e.key);
-                                  Get.back();
-                                },
-                                child: Container(
-                                    padding: const EdgeInsets.symmetric(
-                                        horizontal: 10, vertical: 6),
-                                    decoration: BoxDecoration(
-                                        color: AppColors.primary,
-                                        borderRadius: BorderRadius.circular(6)),
-                                    child: const Text('Recall',
-                                        style: TextStyle(
-                                            color: Colors.white,
-                                            fontSize: 12,
-                                            fontWeight: FontWeight.w600)))),
-                          );
-                        }).toList(),
-                      )),
-                  const SizedBox(height: 8),
-                ]),
-              ),
-            ));
   }
 }
 
@@ -777,11 +739,43 @@ class _CustomerSelector extends StatelessWidget {
 
 // ─── Cart items (unchanged) ───────────────────────────────────────────────────
 
-class _CartItems extends StatelessWidget {
-  _CartItems();
+class _CartItems extends StatefulWidget {
+  const _CartItems();
+  @override
+  State<_CartItems> createState() => _CartItemsState();
+}
+
+class _CartItemsState extends State<_CartItems> {
+  final ctrl = Get.find<PosController>();
+  final _sc = ScrollController();
+  Worker? _w;
+
+  @override
+  void initState() {
+    super.initState();
+    // A newly scanned line is at the bottom: scroll there so its price box
+    // exists (and can take the cursor).
+    _w = ever(ctrl.priceFocusTick, (_) {
+      void down() {
+        if (_sc.hasClients) _sc.jumpTo(_sc.position.maxScrollExtent);
+      }
+
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        down();
+        WidgetsBinding.instance.addPostFrameCallback((_) => down());
+      });
+    });
+  }
+
+  @override
+  void dispose() {
+    _w?.dispose();
+    _sc.dispose();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
-    final ctrl = Get.find<PosController>();
     return Obx(() {
       if (ctrl.cart.isEmpty) {
         return Center(
@@ -791,122 +785,286 @@ class _CartItems extends StatelessWidget {
           Text('Cart is empty',
               style: TextStyle(color: C.textSub, fontSize: 13)),
           const SizedBox(height: 4),
-          Text('Tap a product or scan barcode',
+          Text('Scan a product to start a sale',
               style: TextStyle(color: C.textMuted, fontSize: 11)),
         ]));
       }
       return ListView.separated(
+        controller: _sc,
         padding: const EdgeInsets.symmetric(vertical: 4),
         itemCount: ctrl.cart.length,
         separatorBuilder: (_, __) =>
             Divider(color: C.cardBorder.withOpacity(0.5), height: 1),
-        itemBuilder: (_, i) => _CartRow(item: ctrl.cart[i]),
+        itemBuilder: (_, i) => _CartRow(
+            key: ValueKey(ctrl.cart[i].product.id), item: ctrl.cart[i]),
       );
     });
   }
 }
 
-// ─── Cart row — CHANGE 5: added price edit button ─────────────────────────────
+// ─── Cart row — price box is editable right away ──────────────────────────────
+//
+// After a scan the price box of the new line gets the cursor with all the text
+// selected: type the new price and press Enter → the Cash button gets focus.
+// Without typing, Enter keeps the shelf price. A different price is used for
+// this sale only; the product's own price never changes.
 
-class _CartRow extends StatelessWidget {
+class _CartRow extends StatefulWidget {
   final CartItem item;
-  _CartRow({required this.item});
+  const _CartRow({super.key, required this.item});
+
+  @override
+  State<_CartRow> createState() => _CartRowState();
+}
+
+class _CartRowState extends State<_CartRow> {
+  final ctrl = Get.find<PosController>();
+  final _tc = TextEditingController();
+  final _fn = FocusNode();
+  final _workers = <Worker>[];
+
+  CartItem get item => widget.item;
+
+  static String _fmt(double v) =>
+      v == v.roundToDouble() ? v.toStringAsFixed(0) : v.toStringAsFixed(2);
+
+  @override
+  void initState() {
+    super.initState();
+    _tc.text = _fmt(item.effectivePrice);
+    _fn.addListener(_onFocusChange);
+    // a scan must still work while this box has the cursor
+    ScannerService.to.allowScanIn(_fn);
+    _workers.add(ever(ctrl.priceFocusTick, (_) => _takeFocus()));
+    _workers.add(ever(ctrl.priceResetTick, (_) => _resetText()));
+    WidgetsBinding.instance.addPostFrameCallback((_) => _takeFocus());
+  }
+
+  @override
+  void didUpdateWidget(covariant _CartRow old) {
+    super.didUpdateWidget(old);
+    // price changed from elsewhere (reset button, numpad) → show it
+    if (!_fn.hasFocus) _resetText();
+  }
+
+  @override
+  void dispose() {
+    for (final w in _workers) {
+      w.dispose();
+    }
+    ScannerService.to.disallowScanIn(_fn);
+    _fn.removeListener(_onFocusChange);
+    _fn.dispose();
+    _tc.dispose();
+    super.dispose();
+  }
+
+  void _resetText() {
+    if (!mounted) return;
+    final t = _fmt(item.effectivePrice);
+    if (_tc.text != t) {
+      _tc.text = t;
+      _tc.selection = TextSelection.collapsed(offset: t.length);
+    }
+  }
+
+  void _selectAll() {
+    if (!mounted || !_fn.hasFocus) return;
+    _tc.selection = TextSelection(baseOffset: 0, extentOffset: _tc.text.length);
+  }
+
+  void _onFocusChange() {
+    if (_fn.hasFocus) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _selectAll());
+      final ctx = context;
+      if (ctx.mounted) {
+        Scrollable.ensureVisible(ctx,
+            duration: const Duration(milliseconds: 120), alignment: 0.5);
+      }
+    } else {
+      _commit();
+    }
+  }
+
+  void _takeFocus() {
+    if (!mounted) return;
+    if (ctrl.pendingPriceFocus != item.product.id) return;
+    ctrl.pendingPriceFocus = '';
+    _resetText();
+    _fn.requestFocus();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _selectAll());
+  }
+
+  /// Save what is in the box as this sale's price for the line.
+  void _commit() {
+    final v = double.tryParse(_tc.text.trim());
+    if (v == null || v <= 0) {
+      _resetText();
+      return;
+    }
+    final shelf = item.product.price;
+    final custom = (v - shelf).abs() < 0.005 ? null : v;
+    final cur = item.customPrice;
+    if ((custom == null && cur != null) ||
+        (custom != null && (cur == null || (cur - custom).abs() > 0.0001))) {
+      ctrl.setItemCustomPrice(item.product.id, custom);
+    }
+    _resetText();
+  }
+
+  void _enter() {
+    _commit();
+    ctrl.focusCash();
+  }
 
   @override
   Widget build(BuildContext context) {
-    final ctrl = Get.find<PosController>();
     final hasCustom = item.customPrice != null;
+    final variant = [item.product.color.trim(), item.product.size.trim()]
+        .where((e) => e.isNotEmpty)
+        .join(' / ');
 
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-      child: Row(children: [
-        Container(
-            width: 34,
-            height: 34,
-            decoration: BoxDecoration(
-                color: C.card, borderRadius: BorderRadius.circular(8)),
-            child: Center(
-                child: Text(item.product.emoji,
-                    style: const TextStyle(fontSize: 18)))),
-        const SizedBox(width: 10),
-        Expanded(
-          child:
-              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(item.product.name,
-                style: TextStyle(
-                    color: C.text, fontSize: 12, fontWeight: FontWeight.w500),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis),
-            // ── show strikethrough original + custom price if overridden ───
-            // ── CHANGED: qtyWithUnit so "× 0.5 kg" not "× 0.5"
-            Row(children: [
-              if (hasCustom) ...[
-                Text('Rs ${item.product.price.toStringAsFixed(0)}',
-                    style: TextStyle(
-                        color: C.textMuted,
-                        fontSize: 10,
-                        decoration: TextDecoration.lineThrough)),
-                const SizedBox(width: 4),
-                Flexible(
-                  child: Text(
-                      'Rs ${item.customPrice!.toStringAsFixed(0)} × ${item.qtyWithUnit}',
-                      style: const TextStyle(
-                          color: AppColors.orange,
-                          fontSize: 11,
-                          fontWeight: FontWeight.w600)),
-                ),
-              ] else
-                Text(
-                    'Rs ${item.product.price.toStringAsFixed(0)} × ${item.qtyWithUnit}',
-                    style: TextStyle(color: C.textSub, fontSize: 11)),
-            ]),
-          ]),
-        ),
-        // ── edit price button ─────────────────────────────────────────────
-        GestureDetector(
-          onTap: () => _showPriceDialog(context, ctrl),
-          child: Container(
-            width: 26,
-            height: 26,
-            margin: const EdgeInsets.only(right: 6),
-            decoration: BoxDecoration(
-              color: hasCustom ? AppColors.orange.withOpacity(0.12) : C.card,
-              borderRadius: BorderRadius.circular(6),
-              border: Border.all(
-                  color: hasCustom
-                      ? AppColors.orange.withOpacity(0.5)
-                      : C.cardBorder),
-            ),
-            child: Icon(Icons.edit_rounded,
-                size: 13, color: hasCustom ? AppColors.orange : C.textSub),
-          ),
-        ),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      child: Column(children: [
+        // ── name · line total ────────────────────────────────────────────
         Row(children: [
+          Container(
+              width: 30,
+              height: 30,
+              decoration: BoxDecoration(
+                  color: C.card, borderRadius: BorderRadius.circular(8)),
+              child: Center(
+                  child: Text(item.product.emoji,
+                      style: const TextStyle(fontSize: 16)))),
+          const SizedBox(width: 8),
+          Expanded(
+            child:
+                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(item.product.name,
+                  style: TextStyle(
+                      color: C.text,
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis),
+              if (variant.isNotEmpty)
+                Text(variant,
+                    style: TextStyle(color: C.textSub, fontSize: 11),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis),
+            ]),
+          ),
+          Text('Rs ${item.subtotal.toStringAsFixed(0)}',
+              style: TextStyle(
+                  color: C.text, fontSize: 13, fontWeight: FontWeight.w800)),
+        ]),
+        const SizedBox(height: 6),
+        // ── price box · code · quantity ──────────────────────────────────
+        Row(children: [
+          SizedBox(
+            width: 112,
+            height: 38,
+            child: Focus(
+              onKeyEvent: (node, e) {
+                if (e is KeyDownEvent &&
+                    e.logicalKey == LogicalKeyboardKey.escape) {
+                  _resetText();
+                  ctrl.posFocus.requestFocus();
+                  return KeyEventResult.handled;
+                }
+                return KeyEventResult.ignored;
+              },
+              child: TextField(
+                controller: _tc,
+                focusNode: _fn,
+                keyboardType:
+                    const TextInputType.numberWithOptions(decimal: true),
+                inputFormatters: [
+                  FilteringTextInputFormatter.allow(RegExp(r'[\d.]'))
+                ],
+                onEditingComplete: _enter,
+                style: TextStyle(
+                    color: hasCustom ? AppColors.orange : C.text,
+                    fontSize: 16,
+                    fontWeight: FontWeight.w800),
+                decoration: InputDecoration(
+                  isDense: true,
+                  prefixText: 'Rs ',
+                  prefixStyle: TextStyle(
+                      color: C.textSub,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600),
+                  filled: true,
+                  fillColor: C.bg,
+                  contentPadding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 9),
+                  border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(8),
+                      borderSide: BorderSide(color: C.cardBorder)),
+                  enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(8),
+                      borderSide: BorderSide(
+                          color: hasCustom
+                              ? AppColors.orange.withOpacity(0.6)
+                              : C.cardBorder)),
+                  focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(8),
+                      borderSide:
+                          const BorderSide(color: AppColors.primary, width: 2)),
+                ),
+              ),
+            ),
+          ),
+          if (hasCustom)
+            GestureDetector(
+              onTap: () => ctrl.setItemCustomPrice(item.product.id, null),
+              child: Padding(
+                padding: const EdgeInsets.only(left: 4),
+                child: Tooltip(
+                    message:
+                        'Back to Rs ${item.product.price.toStringAsFixed(0)}',
+                    child: Icon(Icons.restart_alt_rounded,
+                        size: 18, color: AppColors.orange)),
+              ),
+            ),
+          const SizedBox(width: 8),
+          // cost price in the shop's private code, per line
+          Obx(() {
+            final code =
+                PriceCodeService.instance.encode(item.product.costPrice);
+            if (code.isEmpty) return const SizedBox.shrink();
+            return Container(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+              decoration: BoxDecoration(
+                  color: AppColors.orange.withOpacity(0.12),
+                  borderRadius: BorderRadius.circular(6)),
+              child: Text(code,
+                  style: const TextStyle(
+                      color: AppColors.orange,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w900,
+                      letterSpacing: 0.8)),
+            );
+          }),
+          const Spacer(),
           _qBtn(Icons.remove_rounded, AppColors.red,
               () => ctrl.decrementQty(item.product.id)),
-          // ── CHANGED: tap the number to type an exact quantity
           GestureDetector(
             onTap: () =>
                 ctrl.openNumpad('qty_${item.product.id}', item.quantity),
             child: SizedBox(
-                width: 36,
+                width: 34,
                 child: Text(item.qtyLabel,
                     textAlign: TextAlign.center,
                     style: TextStyle(
                         color: C.text,
-                        fontSize: 13,
-                        fontWeight: FontWeight.w700))),
+                        fontSize: 14,
+                        fontWeight: FontWeight.w800))),
           ),
           _qBtn(Icons.add_rounded, AppColors.green,
               () => ctrl.incrementQty(item.product.id)),
         ]),
-        const SizedBox(width: 8),
-        SizedBox(
-            width: 62,
-            child: Text('Rs ${item.subtotal.toStringAsFixed(0)}',
-                textAlign: TextAlign.right,
-                style: TextStyle(
-                    color: C.text, fontSize: 12, fontWeight: FontWeight.w600))),
       ]),
     );
   }
@@ -915,168 +1073,13 @@ class _CartRow extends StatelessWidget {
       GestureDetector(
         onTap: onTap,
         child: Container(
-            width: 24,
-            height: 24,
+            width: 28,
+            height: 28,
             decoration: BoxDecoration(
                 color: color.withOpacity(0.1),
-                borderRadius: BorderRadius.circular(6)),
-            child: Icon(icon, size: 14, color: color)),
+                borderRadius: BorderRadius.circular(7)),
+            child: Icon(icon, size: 16, color: color)),
       );
-
-  void _showPriceDialog(BuildContext context, PosController ctrl) {
-    final hasCustom = item.customPrice != null;
-    final priceCtrl = TextEditingController(
-        text: hasCustom ? item.customPrice!.toStringAsFixed(0) : '');
-
-    showDialog(
-      context: context,
-      builder: (_) => Dialog(
-        backgroundColor: Colors.transparent,
-        child: Container(
-          width: 300,
-          decoration: BoxDecoration(
-              color: C.card,
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: C.cardBorder)),
-          child: Column(mainAxisSize: MainAxisSize.min, children: [
-            Container(
-              padding: const EdgeInsets.fromLTRB(16, 14, 12, 12),
-              decoration: BoxDecoration(
-                  border: Border(bottom: BorderSide(color: C.cardBorder))),
-              child: Row(children: [
-                const Icon(Icons.edit_rounded,
-                    color: AppColors.orange, size: 16),
-                const SizedBox(width: 8),
-                Expanded(
-                    child: Text('Price: ${item.product.name}',
-                        style: TextStyle(
-                            color: C.text,
-                            fontSize: 14,
-                            fontWeight: FontWeight.w700),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis)),
-                GestureDetector(
-                    onTap: () => Get.back(),
-                    child:
-                        Icon(Icons.close_rounded, color: C.textSub, size: 18)),
-              ]),
-            ),
-            Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(children: [
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                  decoration: BoxDecoration(
-                      color: C.bg, borderRadius: BorderRadius.circular(8)),
-                  child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        // ── CHANGED: show "/ kg" for weighted items
-                        Text(
-                            'Original Price'
-                            '${item.product.isWeighted ? ' / ${item.product.unit}' : ''}',
-                            style: TextStyle(color: C.textSub, fontSize: 12)),
-                        Text('Rs ${item.product.price.toStringAsFixed(0)}',
-                            style: TextStyle(
-                                color: C.textSub,
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600)),
-                      ]),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: priceCtrl,
-                  autofocus: true,
-                  keyboardType:
-                      const TextInputType.numberWithOptions(decimal: true),
-                  inputFormatters: [
-                    FilteringTextInputFormatter.allow(RegExp(r'[\d.]'))
-                  ],
-                  style: TextStyle(
-                      color: C.text, fontSize: 18, fontWeight: FontWeight.w700),
-                  decoration: InputDecoration(
-                    hintText: item.product.price.toStringAsFixed(0),
-                    hintStyle: TextStyle(color: C.textMuted, fontSize: 18),
-                    prefixText: 'Rs  ',
-                    prefixStyle: TextStyle(color: C.textSub, fontSize: 15),
-                    filled: true,
-                    fillColor: C.bg,
-                    contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 14, vertical: 14),
-                    border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(10),
-                        borderSide: const BorderSide(
-                            color: AppColors.orange, width: 1.5)),
-                    enabledBorder: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(10),
-                        borderSide: BorderSide(color: C.cardBorder)),
-                    focusedBorder: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(10),
-                        borderSide: const BorderSide(
-                            color: AppColors.orange, width: 1.5)),
-                  ),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                    'This price applies to this sale only.\nOriginal product price is not changed.',
-                    style: TextStyle(color: C.textMuted, fontSize: 10),
-                    textAlign: TextAlign.center),
-                const SizedBox(height: 14),
-                Row(children: [
-                  if (hasCustom) ...[
-                    Expanded(
-                        child: GestureDetector(
-                      onTap: () {
-                        ctrl.setItemCustomPrice(item.product.id, null);
-                        Get.back();
-                      },
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(vertical: 11),
-                        margin: const EdgeInsets.only(right: 8),
-                        decoration: BoxDecoration(
-                            color: C.bg,
-                            borderRadius: BorderRadius.circular(10),
-                            border: Border.all(color: C.cardBorder)),
-                        child: Text('Reset',
-                            textAlign: TextAlign.center,
-                            style: TextStyle(
-                                color: C.textSub,
-                                fontSize: 13,
-                                fontWeight: FontWeight.w600)),
-                      ),
-                    )),
-                  ],
-                  Expanded(
-                      flex: 2,
-                      child: GestureDetector(
-                        onTap: () {
-                          final val = double.tryParse(priceCtrl.text);
-                          if (val != null && val > 0)
-                            ctrl.setItemCustomPrice(item.product.id, val);
-                          Get.back();
-                        },
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(vertical: 11),
-                          decoration: BoxDecoration(
-                              color: AppColors.orange,
-                              borderRadius: BorderRadius.circular(10)),
-                          child: const Text('Apply Price',
-                              textAlign: TextAlign.center,
-                              style: TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w700)),
-                        ),
-                      )),
-                ]),
-              ]),
-            ),
-          ]),
-        ),
-      ),
-    );
-  }
 }
 
 // ─── Cart totals (unchanged) ──────────────────────────────────────────────────
@@ -1093,125 +1096,119 @@ class _CartTotals extends StatelessWidget {
       final dv = ctrl.globalDiscount.value;
       final discLabel = isAmt ? 'Rs ${fmtQty(dv)}' : '${fmtQty(dv)}%';
       return Padding(
-          padding: const EdgeInsets.fromLTRB(14, 10, 14, 8),
-          child: Column(children: [
-            _row('Subtotal', 'Rs ${ctrl.subtotal.toStringAsFixed(0)}',
-                C.textSub),
-            if (ctrl.discountAmount > 0)
-              _row(isAmt ? 'Discount' : 'Discount ($discLabel)',
-                  '- Rs ${ctrl.discountAmount.toStringAsFixed(0)}',
-                  AppColors.green),
-            if (ctrl.taxEnabled.value)
-              _row(
-                  'GST (${ctrl.taxRate.value.toStringAsFixed(0)}%)',
-                  '+ Rs ${ctrl.taxAmount.toStringAsFixed(0)}',
-                  AppColors.orange),
-            Divider(color: C.cardBorder, height: 14),
-            Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-              Text('TOTAL',
-                  style: TextStyle(
-                      color: C.text,
-                      fontSize: 14,
-                      fontWeight: FontWeight.w700)),
-              // Cost of everything in the cart, in the private price code
-              // (no title).
-              if (costCode.isNotEmpty)
-                Expanded(
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                    child: Align(
-                      alignment: Alignment.centerLeft,
-                      child: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 8, vertical: 2),
-                          decoration: BoxDecoration(
-                              color: AppColors.orange.withOpacity(0.12),
-                              borderRadius: BorderRadius.circular(6)),
-                          child: Text(costCode,
-                              style: const TextStyle(
-                                  color: AppColors.orange,
-                                  fontSize: 17,
-                                  fontWeight: FontWeight.w900,
-                                  letterSpacing: 1)),
-                        ),
+        padding: const EdgeInsets.fromLTRB(14, 10, 14, 8),
+        child: Column(children: [
+          _row('Subtotal', 'Rs ${ctrl.subtotal.toStringAsFixed(0)}', C.textSub),
+          if (ctrl.discountAmount > 0)
+            _row(
+                isAmt ? 'Discount' : 'Discount ($discLabel)',
+                '- Rs ${ctrl.discountAmount.toStringAsFixed(0)}',
+                AppColors.green),
+          if (ctrl.taxEnabled.value)
+            _row('GST (${ctrl.taxRate.value.toStringAsFixed(0)}%)',
+                '+ Rs ${ctrl.taxAmount.toStringAsFixed(0)}', AppColors.orange),
+          Divider(color: C.cardBorder, height: 14),
+          Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+            Text('TOTAL',
+                style: TextStyle(
+                    color: C.text, fontSize: 14, fontWeight: FontWeight.w700)),
+            // Cost of everything in the cart, in the private price code
+            // (no title).
+            if (costCode.isNotEmpty)
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 8, vertical: 2),
+                        decoration: BoxDecoration(
+                            color: AppColors.orange.withOpacity(0.12),
+                            borderRadius: BorderRadius.circular(6)),
+                        child: Text(costCode,
+                            style: const TextStyle(
+                                color: AppColors.orange,
+                                fontSize: 17,
+                                fontWeight: FontWeight.w900,
+                                letterSpacing: 1)),
                       ),
                     ),
                   ),
-                )
-              else
-                const Spacer(),
-              Text('Rs ${ctrl.total.toStringAsFixed(0)}',
-                  style: const TextStyle(
-                      color: AppColors.green,
-                      fontSize: 20,
-                      fontWeight: FontWeight.w800)),
-            ]),
-            const SizedBox(height: 8),
-            Row(children: [
-              Expanded(
-                  child: GestureDetector(
-                onTap: () => ctrl.openNumpad('discount', dv),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(vertical: 7),
-                  decoration: BoxDecoration(
-                      color: C.card,
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: C.cardBorder)),
-                  child: Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(Icons.local_offer_rounded,
-                            size: 13, color: C.textSub),
-                        const SizedBox(width: 5),
-                        Text(dv > 0 ? 'Disc $discLabel' : 'Discount',
-                            style: TextStyle(color: C.textSub, fontSize: 11)),
-                      ]),
                 ),
-              )),
-              const SizedBox(width: 6),
-              GestureDetector(
-                onTap: ctrl.toggleTax,
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 150),
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-                  decoration: BoxDecoration(
-                    color: ctrl.taxEnabled.value
-                        ? AppColors.primary.withOpacity(0.15)
-                        : C.card,
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(
-                        color: ctrl.taxEnabled.value
-                            ? AppColors.primary
-                            : C.cardBorder,
-                        width: ctrl.taxEnabled.value ? 1.5 : 1),
-                  ),
-                  child: Row(mainAxisSize: MainAxisSize.min, children: [
-                    Icon(Icons.receipt_long_rounded,
-                        size: 13,
-                        color: ctrl.taxEnabled.value
-                            ? AppColors.primary
-                            : C.textSub),
-                    const SizedBox(width: 4),
-                    Text(
-                        ctrl.taxEnabled.value
-                            ? 'GST ${ctrl.taxRate.value.toStringAsFixed(0)}%'
-                            : 'GST',
-                        style: TextStyle(
-                            color: ctrl.taxEnabled.value
-                                ? AppColors.primary
-                                : C.textSub,
-                            fontSize: 11,
-                            fontWeight: ctrl.taxEnabled.value
-                                ? FontWeight.w600
-                                : FontWeight.w400)),
-                  ]),
-                ),
-              ),
-            ]),
+              )
+            else
+              const Spacer(),
+            Text('Rs ${ctrl.total.toStringAsFixed(0)}',
+                style: const TextStyle(
+                    color: AppColors.green,
+                    fontSize: 20,
+                    fontWeight: FontWeight.w800)),
           ]),
+          const SizedBox(height: 8),
+          Row(children: [
+            Expanded(
+                child: GestureDetector(
+              onTap: () => ctrl.openNumpad('discount', dv),
+              child: Container(
+                padding: const EdgeInsets.symmetric(vertical: 7),
+                decoration: BoxDecoration(
+                    color: C.card,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: C.cardBorder)),
+                child:
+                    Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                  Icon(Icons.local_offer_rounded, size: 13, color: C.textSub),
+                  const SizedBox(width: 5),
+                  Text(dv > 0 ? 'Disc $discLabel' : 'Discount',
+                      style: TextStyle(color: C.textSub, fontSize: 11)),
+                ]),
+              ),
+            )),
+            const SizedBox(width: 6),
+            GestureDetector(
+              onTap: ctrl.toggleTax,
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 150),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                decoration: BoxDecoration(
+                  color: ctrl.taxEnabled.value
+                      ? AppColors.primary.withOpacity(0.15)
+                      : C.card,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                      color: ctrl.taxEnabled.value
+                          ? AppColors.primary
+                          : C.cardBorder,
+                      width: ctrl.taxEnabled.value ? 1.5 : 1),
+                ),
+                child: Row(mainAxisSize: MainAxisSize.min, children: [
+                  Icon(Icons.receipt_long_rounded,
+                      size: 13,
+                      color: ctrl.taxEnabled.value
+                          ? AppColors.primary
+                          : C.textSub),
+                  const SizedBox(width: 4),
+                  Text(
+                      ctrl.taxEnabled.value
+                          ? 'GST ${ctrl.taxRate.value.toStringAsFixed(0)}%'
+                          : 'GST',
+                      style: TextStyle(
+                          color: ctrl.taxEnabled.value
+                              ? AppColors.primary
+                              : C.textSub,
+                          fontSize: 11,
+                          fontWeight: ctrl.taxEnabled.value
+                              ? FontWeight.w600
+                              : FontWeight.w400)),
+                ]),
+              ),
+            ),
+          ]),
+        ]),
       );
     });
   }
@@ -1262,6 +1259,7 @@ class _CheckoutButtons extends StatelessWidget {
                 child: Row(children: [
               Expanded(
                   child: _CheckoutBtn(
+                      focusNode: ctrl.cashFocus,
                       label: 'Cash',
                       icon: '💵',
                       color: AppColors.green,
@@ -1285,48 +1283,120 @@ class _CheckoutButtons extends StatelessWidget {
                       onTap: ctrl.startKataCheckout)),
             ])),
           ]),
+          const SizedBox(height: 6),
+          Obx(() {
+            final s = ShortcutService.instance;
+            return Text(
+                '${s.labelOf(PosAction.hold)} hold  ·  '
+                '${s.labelOf(PosAction.discount)} discount  ·  '
+                '${s.labelOf(PosAction.recall)} recall  ·  '
+                '${s.labelOf(PosAction.search)} search',
+                style: TextStyle(color: C.textMuted, fontSize: 10));
+          }),
         ]),
       );
     });
   }
 }
 
-class _CheckoutBtn extends StatelessWidget {
+class _CheckoutBtn extends StatefulWidget {
   final String label;
   final String icon;
   final Color color;
   final bool enabled;
   final VoidCallback onTap;
-  _CheckoutBtn(
-      {required this.label,
+  final FocusNode? focusNode;
+  const _CheckoutBtn(
+      {this.focusNode,
+      required this.label,
       required this.icon,
       required this.color,
       required this.enabled,
       required this.onTap});
 
   @override
+  State<_CheckoutBtn> createState() => _CheckoutBtnState();
+}
+
+class _CheckoutBtnState extends State<_CheckoutBtn> {
+  FocusNode? _own;
+  FocusNode get _node => widget.focusNode ?? (_own ??= FocusNode());
+  bool _focused = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _node.addListener(_onFocus);
+  }
+
+  @override
+  void dispose() {
+    _node.removeListener(_onFocus);
+    _own?.dispose();
+    super.dispose();
+  }
+
+  void _onFocus() {
+    if (mounted && _focused != _node.hasFocus) {
+      setState(() => _focused = _node.hasFocus);
+    }
+  }
+
+  KeyEventResult _key(FocusNode n, KeyEvent e) {
+    if (e is! KeyDownEvent) return KeyEventResult.ignored;
+    final k = e.logicalKey;
+    if (k == LogicalKeyboardKey.enter ||
+        k == LogicalKeyboardKey.numpadEnter ||
+        k == LogicalKeyboardKey.space) {
+      if (widget.enabled) widget.onTap();
+      return KeyEventResult.handled;
+    }
+    if (k == LogicalKeyboardKey.arrowRight) {
+      n.focusInDirection(TraversalDirection.right);
+      return KeyEventResult.handled;
+    }
+    if (k == LogicalKeyboardKey.arrowLeft) {
+      n.focusInDirection(TraversalDirection.left);
+      return KeyEventResult.handled;
+    }
+    if (k == LogicalKeyboardKey.escape) {
+      Get.find<PosController>().posFocus.requestFocus();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: enabled ? onTap : null,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 150),
-        padding: const EdgeInsets.symmetric(vertical: 11),
-        decoration: BoxDecoration(
-          color: enabled ? color.withOpacity(0.15) : C.card,
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(
-              color: enabled ? color.withOpacity(0.5) : C.cardBorder,
-              width: enabled ? 1.5 : 1),
+    final color = widget.color;
+    final enabled = widget.enabled;
+    return Focus(
+      focusNode: _node,
+      onKeyEvent: _key,
+      child: GestureDetector(
+        onTap: enabled ? widget.onTap : null,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 150),
+          padding: const EdgeInsets.symmetric(vertical: 11),
+          decoration: BoxDecoration(
+            color: enabled ? color.withOpacity(_focused ? 0.3 : 0.15) : C.card,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(
+                color: _focused
+                    ? color
+                    : (enabled ? color.withOpacity(0.5) : C.cardBorder),
+                width: _focused ? 3 : (enabled ? 1.5 : 1)),
+          ),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Text(widget.icon, style: const TextStyle(fontSize: 18)),
+            const SizedBox(height: 3),
+            Text(widget.label,
+                style: TextStyle(
+                    color: enabled ? color : C.textMuted,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700)),
+          ]),
         ),
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          Text(icon, style: const TextStyle(fontSize: 18)),
-          const SizedBox(height: 3),
-          Text(label,
-              style: TextStyle(
-                  color: enabled ? color : C.textMuted,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w700)),
-        ]),
       ),
     );
   }
@@ -1347,10 +1417,13 @@ class _ModalLayer extends StatelessWidget {
       final customer = ctrl.showCustomerModal.value;
       final receipt = ctrl.showReceiptModal.value;
       final weight = ctrl.showWeightModal.value; // ← NEW
-      if (!pay && !numpad && !customer && !receipt && !weight)
+      final held = ctrl.showHeldModal.value;
+      if (!pay && !numpad && !customer && !receipt && !weight && !held)
         return const SizedBox.shrink();
       Widget modal;
-      if (weight)
+      if (held)
+        modal = _HeldModal();
+      else if (weight)
         modal = _WeightModal(); // ← NEW (checked first)
       else if (numpad)
         modal = _NumpadModal();
@@ -1366,6 +1439,7 @@ class _ModalLayer extends StatelessWidget {
             ctrl.showPaymentModal.value = false;
             ctrl.showNumpad.value = false;
             ctrl.showCustomerModal.value = false;
+            ctrl.showHeldModal.value = false;
             ctrl.closeWeightModal(); // ← NEW
           }
         },
@@ -1375,6 +1449,163 @@ class _ModalLayer extends StatelessWidget {
         ),
       );
     });
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  Held carts (R) — press 1-9 to bring one back
+// ═══════════════════════════════════════════════════════════════════════════════
+
+class _HeldModal extends StatelessWidget {
+  _HeldModal();
+
+  static final _digits = <LogicalKeyboardKey, int>{
+    LogicalKeyboardKey.digit1: 0,
+    LogicalKeyboardKey.digit2: 1,
+    LogicalKeyboardKey.digit3: 2,
+    LogicalKeyboardKey.digit4: 3,
+    LogicalKeyboardKey.digit5: 4,
+    LogicalKeyboardKey.digit6: 5,
+    LogicalKeyboardKey.digit7: 6,
+    LogicalKeyboardKey.digit8: 7,
+    LogicalKeyboardKey.digit9: 8,
+    LogicalKeyboardKey.numpad1: 0,
+    LogicalKeyboardKey.numpad2: 1,
+    LogicalKeyboardKey.numpad3: 2,
+    LogicalKeyboardKey.numpad4: 3,
+    LogicalKeyboardKey.numpad5: 4,
+    LogicalKeyboardKey.numpad6: 5,
+    LogicalKeyboardKey.numpad7: 6,
+    LogicalKeyboardKey.numpad8: 7,
+    LogicalKeyboardKey.numpad9: 8,
+  };
+
+  void _recall(PosController ctrl, int i) {
+    ctrl.showHeldModal.value = false;
+    ctrl.recallHeld(i);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ctrl = Get.find<PosController>();
+    return _KeyModal(
+      onKey: (e) {
+        final k = e.logicalKey;
+        if (k == LogicalKeyboardKey.escape ||
+            ShortcutService.instance.actionFor(k) == PosAction.recall) {
+          ctrl.showHeldModal.value = false;
+          return true;
+        }
+        if (_isEnter(e) && ctrl.heldOrders.isNotEmpty) {
+          _recall(ctrl, 0);
+          return true;
+        }
+        final i = _digits[k];
+        if (i != null && i < ctrl.heldOrders.length) {
+          _recall(ctrl, i);
+          return true;
+        }
+        return false;
+      },
+      child: Dialog(
+        backgroundColor: Colors.transparent,
+        child: Container(
+          width: 380,
+          decoration: BoxDecoration(
+              color: C.card,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: C.cardBorder)),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            _modalHeader(
+              icon: '⏸️',
+              title: 'Held carts',
+              onClose: () => ctrl.showHeldModal.value = false,
+            ),
+            Obx(() {
+              if (ctrl.heldOrders.isEmpty) {
+                return Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Text('No held carts',
+                        style: TextStyle(color: C.textSub, fontSize: 13)));
+              }
+              return ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 360),
+                child: ListView(
+                  shrinkWrap: true,
+                  padding: const EdgeInsets.all(10),
+                  children: [
+                    for (var i = 0; i < ctrl.heldOrders.length; i++)
+                      _row(ctrl, i),
+                  ],
+                ),
+              );
+            }),
+            Padding(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 14),
+                child: Text(
+                    'Press 1-9 to bring a cart back  ·  Enter = first  ·  Esc = close',
+                    style: TextStyle(color: C.textMuted, fontSize: 10.5))),
+          ]),
+        ),
+      ),
+    );
+  }
+
+  Widget _row(PosController ctrl, int i) {
+    final items = ctrl.heldOrders[i];
+    final total = items.fold<double>(0, (s, c) => s + c.subtotal);
+    final names = items.map((c) => c.product.name).take(2).join(', ');
+    return GestureDetector(
+      onTap: () => _recall(ctrl, i),
+      child: Container(
+        margin: const EdgeInsets.only(bottom: 8),
+        padding: const EdgeInsets.all(10),
+        decoration: BoxDecoration(
+            color: C.bg,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: C.cardBorder)),
+        child: Row(children: [
+          Container(
+              width: 34,
+              height: 34,
+              decoration: BoxDecoration(
+                  color: AppColors.orange.withOpacity(0.14),
+                  borderRadius: BorderRadius.circular(8)),
+              child: Center(
+                  child: Text('${i + 1}',
+                      style: TextStyle(
+                          color: AppColors.orange,
+                          fontSize: 16,
+                          fontWeight: FontWeight.w900)))),
+          const SizedBox(width: 10),
+          Expanded(
+              child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                Text(
+                    '${items.length} item${items.length == 1 ? '' : 's'} · Rs ${total.toStringAsFixed(0)}',
+                    style: TextStyle(
+                        color: C.text,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700)),
+                Text(names,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: C.textSub, fontSize: 11)),
+              ])),
+          Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                  color: AppColors.primary,
+                  borderRadius: BorderRadius.circular(6)),
+              child: const Text('Recall',
+                  style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600))),
+        ]),
+      ),
+    );
   }
 }
 
@@ -1653,6 +1884,152 @@ class _WeightModal extends StatelessWidget {
 
 // ─── Payment modal (unchanged) ────────────────────────────────────────────────
 
+// ═══════════════════════════════════════════════════════════════════════════════
+//  Keyboard helpers for the modals
+// ═══════════════════════════════════════════════════════════════════════════════
+
+bool _isEnter(KeyEvent e) =>
+    e.logicalKey == LogicalKeyboardKey.enter ||
+    e.logicalKey == LogicalKeyboardKey.numpadEnter;
+
+/// Wraps a modal so the physical keyboard drives it. [onKey] gets key-downs
+/// and returns true when it used the key. An Enter that arrives within the
+/// first moments is swallowed: it is the same Enter that opened the modal.
+class _KeyModal extends StatefulWidget {
+  final Widget child;
+  final bool Function(KeyEvent e) onKey;
+  final bool takeFocus;
+  const _KeyModal(
+      {required this.child, required this.onKey, this.takeFocus = true});
+
+  @override
+  State<_KeyModal> createState() => _KeyModalState();
+}
+
+class _KeyModalState extends State<_KeyModal> {
+  final _node = FocusNode(debugLabel: 'pos-modal');
+  final _opened = DateTime.now();
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.takeFocus) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _node.requestFocus();
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _node.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Focus(
+      focusNode: _node,
+      onKeyEvent: (n, e) {
+        if (e is! KeyDownEvent) return KeyEventResult.ignored;
+        if (_isEnter(e) &&
+            DateTime.now().difference(_opened).inMilliseconds < 300) {
+          return KeyEventResult.handled;
+        }
+        return widget.onKey(e)
+            ? KeyEventResult.handled
+            : KeyEventResult.ignored;
+      },
+      child: widget.child,
+    );
+  }
+}
+
+/// The "cash received" box: starts with the bill, all selected. Type what
+/// the customer gave and press Enter.
+class _CashField extends StatefulWidget {
+  final VoidCallback onSubmit;
+  const _CashField({required this.onSubmit});
+  @override
+  State<_CashField> createState() => _CashFieldState();
+}
+
+class _CashFieldState extends State<_CashField> {
+  final ctrl = Get.find<PosController>();
+  final _tc = TextEditingController();
+  final _fn = FocusNode(debugLabel: 'pos-cash-amount');
+  Worker? _w;
+
+  static String _fmt(double v) => v <= 0
+      ? ''
+      : (v == v.roundToDouble() ? v.toStringAsFixed(0) : v.toStringAsFixed(2));
+
+  @override
+  void initState() {
+    super.initState();
+    _tc.text = _fmt(ctrl.cashReceived.value);
+    // quick-amount buttons change the value from outside
+    _w = ever(ctrl.cashReceived, (double v) {
+      final cur = double.tryParse(_tc.text) ?? 0;
+      if ((cur - v).abs() > 0.001) {
+        _tc.text = _fmt(v);
+        _tc.selection =
+            TextSelection(baseOffset: 0, extentOffset: _tc.text.length);
+      }
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _fn.requestFocus();
+      _tc.selection =
+          TextSelection(baseOffset: 0, extentOffset: _tc.text.length);
+    });
+  }
+
+  @override
+  void dispose() {
+    _w?.dispose();
+    _fn.dispose();
+    _tc.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return TextField(
+      controller: _tc,
+      focusNode: _fn,
+      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+      inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'[\d.]'))],
+      onChanged: (v) => ctrl.cashReceived.value = double.tryParse(v) ?? 0,
+      // Enter from the touch keyboard; the physical Enter is handled by the
+      // modal around this box (so it never fires twice).
+      onEditingComplete: widget.onSubmit,
+      style: const TextStyle(
+          color: AppColors.green, fontSize: 26, fontWeight: FontWeight.w800),
+      decoration: InputDecoration(
+        prefixText: 'Rs  ',
+        prefixStyle: TextStyle(
+            color: C.textSub, fontSize: 18, fontWeight: FontWeight.w600),
+        hintText: '0',
+        hintStyle: TextStyle(color: C.textMuted, fontSize: 26),
+        filled: true,
+        fillColor: C.bg,
+        contentPadding:
+            const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+        border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(10),
+            borderSide: BorderSide(color: C.cardBorder)),
+        enabledBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(10),
+            borderSide: BorderSide(color: C.cardBorder)),
+        focusedBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(10),
+            borderSide: const BorderSide(color: AppColors.green, width: 2)),
+      ),
+    );
+  }
+}
+
 class _PaymentModal extends StatelessWidget {
   _PaymentModal();
 
@@ -1662,198 +2039,234 @@ class _PaymentModal extends StatelessWidget {
     return Obx(() {
       final type = ctrl.checkoutType.value;
       final total = ctrl.total;
-      return Dialog(
-        backgroundColor: Colors.transparent,
-        child: Container(
-          width: 420,
-          decoration: BoxDecoration(
-              color: C.card,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: C.cardBorder)),
-          child: Column(mainAxisSize: MainAxisSize.min, children: [
-            _modalHeader(
-              icon: type == CheckoutType.cash
-                  ? '💵'
-                  : type == CheckoutType.online
-                      ? '📱'
-                      : '📒',
-              title: type == CheckoutType.cash
-                  ? 'Cash Payment'
-                  : type == CheckoutType.online
-                      ? 'Online Payment'
-                      : 'Kata (Credit)',
-              onClose: () => ctrl.showPaymentModal.value = false,
-            ),
-            Padding(
-                padding: const EdgeInsets.all(20),
-                child: Column(children: [
-                  _amountRow(
-                      'Amount Due', 'Rs ${total.toStringAsFixed(0)}', C.text,
-                      big: true),
-                  const SizedBox(height: 16),
-                  if (type == CheckoutType.cash) ...[
-                    _sectionLabel('Cash Received'),
-                    const SizedBox(height: 6),
-                    _tapableAmount(
-                        value: ctrl.cashReceived.value > 0
-                            ? 'Rs ${ctrl.cashReceived.value.toStringAsFixed(0)}'
-                            : 'Tap to enter',
-                        hint: ctrl.cashReceived.value <= 0,
-                        onTap: () =>
-                            ctrl.openNumpad('cash', ctrl.cashReceived.value)),
-                    const SizedBox(height: 8),
-                    Row(
-                        children: _quickAmounts(total)
-                            .map((amt) => Expanded(
-                                child: GestureDetector(
-                                    onTap: () {
-                                      ctrl.cashReceived.value = amt;
-                                      ctrl.numpadValue.value =
-                                          amt.toStringAsFixed(0);
-                                    },
-                                    child: Container(
-                                        margin: const EdgeInsets.only(right: 6),
-                                        padding: const EdgeInsets.symmetric(
-                                            vertical: 7),
-                                        decoration: BoxDecoration(
-                                            color: C.bg,
-                                            borderRadius:
-                                                BorderRadius.circular(6),
-                                            border: Border.all(
-                                                color: C.cardBorder)),
-                                        child: Text(
-                                            'Rs ${amt.toStringAsFixed(0)}',
-                                            textAlign: TextAlign.center,
-                                            style: TextStyle(
-                                                color: C.textSub,
-                                                fontSize: 11))))))
-                            .toList()),
-                    const SizedBox(height: 12),
-                    if (ctrl.cashReceived.value > 0) _changeRow(ctrl.change),
-                  ],
-                  if (type == CheckoutType.online) ...[
-                    Container(
-                      padding: const EdgeInsets.all(14),
-                      decoration: BoxDecoration(
-                          color: AppColors.primary.withOpacity(0.06),
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(
-                              color: AppColors.primary.withOpacity(0.25))),
-                      child: Row(children: [
-                        const Text('📱', style: TextStyle(fontSize: 20)),
-                        const SizedBox(width: 12),
-                        Expanded(
-                            child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                              Text('Online Payment',
-                                  style: TextStyle(
-                                      color: C.text,
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.w600)),
-                              Text('EasyPaisa / JazzCash / Bank Transfer',
-                                  style: TextStyle(
-                                      color: C.textSub, fontSize: 11)),
-                            ])),
-                        Text('Rs ${total.toStringAsFixed(0)}',
-                            style: const TextStyle(
-                                color: AppColors.primary,
-                                fontSize: 15,
-                                fontWeight: FontWeight.w800)),
-                      ]),
-                    ),
-                  ],
-                  if (type == CheckoutType.kata) ...[
-                    if (ctrl.selectedCustomer.value != null) ...[
+      return _KeyModal(
+        takeFocus: type != CheckoutType.cash, // cash: the amount box has it
+        onKey: (e) {
+          if (_isEnter(e)) {
+            _submit(ctrl, type, total);
+            return true;
+          }
+          if (e.logicalKey == LogicalKeyboardKey.escape) {
+            ctrl.showPaymentModal.value = false;
+            return true;
+          }
+          return false;
+        },
+        child: Dialog(
+          backgroundColor: Colors.transparent,
+          child: Container(
+            width: 420,
+            decoration: BoxDecoration(
+                color: C.card,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: C.cardBorder)),
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              _modalHeader(
+                icon: type == CheckoutType.cash
+                    ? '💵'
+                    : type == CheckoutType.online
+                        ? '📱'
+                        : '📒',
+                title: type == CheckoutType.cash
+                    ? 'Cash Payment'
+                    : type == CheckoutType.online
+                        ? 'Online Payment'
+                        : 'Kata (Credit)',
+                onClose: () => ctrl.showPaymentModal.value = false,
+              ),
+              Padding(
+                  padding: const EdgeInsets.all(20),
+                  child: Column(children: [
+                    _amountRow(
+                        'Amount Due', 'Rs ${total.toStringAsFixed(0)}', C.text,
+                        big: true),
+                    const SizedBox(height: 16),
+                    if (type == CheckoutType.cash) ...[
+                      _sectionLabel('Cash Received'),
+                      const SizedBox(height: 6),
+                      _CashField(onSubmit: () => _submit(ctrl, type, total)),
+                      const SizedBox(height: 8),
+                      Row(
+                          children: _quickAmounts(total)
+                              .map((amt) => Expanded(
+                                  child: GestureDetector(
+                                      onTap: () {
+                                        ctrl.cashReceived.value = amt;
+                                        ctrl.numpadValue.value =
+                                            amt.toStringAsFixed(0);
+                                      },
+                                      child: Container(
+                                          margin:
+                                              const EdgeInsets.only(right: 6),
+                                          padding: const EdgeInsets.symmetric(
+                                              vertical: 7),
+                                          decoration: BoxDecoration(
+                                              color: C.bg,
+                                              borderRadius:
+                                                  BorderRadius.circular(6),
+                                              border: Border.all(
+                                                  color: C.cardBorder)),
+                                          child: Text(
+                                              'Rs ${amt.toStringAsFixed(0)}',
+                                              textAlign: TextAlign.center,
+                                              style: TextStyle(
+                                                  color: C.textSub,
+                                                  fontSize: 11))))))
+                              .toList()),
+                      const SizedBox(height: 12),
+                      if (ctrl.cashReceived.value > 0) _changeRow(ctrl.change),
+                    ],
+                    if (type == CheckoutType.online) ...[
                       Container(
-                        padding: const EdgeInsets.all(12),
+                        padding: const EdgeInsets.all(14),
                         decoration: BoxDecoration(
-                            color: AppColors.orange.withOpacity(0.06),
+                            color: AppColors.primary.withOpacity(0.06),
                             borderRadius: BorderRadius.circular(10),
                             border: Border.all(
-                                color: AppColors.orange.withOpacity(0.25))),
+                                color: AppColors.primary.withOpacity(0.25))),
                         child: Row(children: [
-                          Container(
-                              width: 34,
-                              height: 34,
-                              decoration: BoxDecoration(
-                                  color: AppColors.orange.withOpacity(0.12),
-                                  shape: BoxShape.circle),
-                              child: Center(
-                                  child: Text(
-                                      ctrl.selectedCustomer.value!.initials,
-                                      style: TextStyle(
-                                          color: AppColors.orange,
-                                          fontSize: 12,
-                                          fontWeight: FontWeight.w700)))),
-                          const SizedBox(width: 10),
+                          const Text('📱', style: TextStyle(fontSize: 20)),
+                          const SizedBox(width: 12),
                           Expanded(
                               child: Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
-                                Text(ctrl.selectedCustomer.value!.name,
+                                Text('Online Payment',
                                     style: TextStyle(
                                         color: C.text,
                                         fontSize: 13,
                                         fontWeight: FontWeight.w600)),
-                                Text(
-                                    'Current Kata: Rs ${ctrl.selectedCustomer.value!.kataBalance.toStringAsFixed(0)}',
+                                Text('EasyPaisa / JazzCash / Bank Transfer',
                                     style: TextStyle(
-                                        color: AppColors.orange, fontSize: 11)),
+                                        color: C.textSub, fontSize: 11)),
                               ])),
+                          Text('Rs ${total.toStringAsFixed(0)}',
+                              style: const TextStyle(
+                                  color: AppColors.primary,
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w800)),
                         ]),
                       ),
-                      const SizedBox(height: 14),
                     ],
-                    _sectionLabel('Kata Amount (full or partial)'),
-                    const SizedBox(height: 6),
-                    _tapableAmount(
-                        value: 'Rs ${ctrl.kataAmount.value.toStringAsFixed(0)}',
-                        hint: false,
-                        onTap: () =>
-                            ctrl.openNumpad('kata', ctrl.kataAmount.value),
-                        color: AppColors.orange),
-                    const SizedBox(height: 8),
-                    Row(children: [
-                      _splitBtn('Full', total, ctrl),
-                      const SizedBox(width: 6),
-                      _splitBtn('Half', total / 2, ctrl),
-                      const SizedBox(width: 6),
-                      _splitBtn('Rs 500', 500, ctrl),
-                      const SizedBox(width: 6),
-                      _splitBtn('Rs 1,000', 1000, ctrl),
-                    ]),
-                    if (ctrl.kataAmount.value < total &&
-                        ctrl.kataAmount.value > 0) ...[
-                      const SizedBox(height: 12),
-                      Container(
-                        padding: const EdgeInsets.all(12),
-                        decoration: BoxDecoration(
-                            color: AppColors.primary.withOpacity(0.06),
-                            borderRadius: BorderRadius.circular(8),
-                            border: Border.all(
-                                color: AppColors.primary.withOpacity(0.25))),
-                        child: Column(children: [
-                          _amountRow(
-                              'Kata portion',
+                    if (type == CheckoutType.kata) ...[
+                      if (ctrl.selectedCustomer.value != null) ...[
+                        Container(
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                              color: AppColors.orange.withOpacity(0.06),
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(
+                                  color: AppColors.orange.withOpacity(0.25))),
+                          child: Row(children: [
+                            Container(
+                                width: 34,
+                                height: 34,
+                                decoration: BoxDecoration(
+                                    color: AppColors.orange.withOpacity(0.12),
+                                    shape: BoxShape.circle),
+                                child: Center(
+                                    child: Text(
+                                        ctrl.selectedCustomer.value!.initials,
+                                        style: TextStyle(
+                                            color: AppColors.orange,
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w700)))),
+                            const SizedBox(width: 10),
+                            Expanded(
+                                child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                  Text(ctrl.selectedCustomer.value!.name,
+                                      style: TextStyle(
+                                          color: C.text,
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w600)),
+                                  Text(
+                                      'Current Kata: Rs ${ctrl.selectedCustomer.value!.kataBalance.toStringAsFixed(0)}',
+                                      style: TextStyle(
+                                          color: AppColors.orange,
+                                          fontSize: 11)),
+                                ])),
+                          ]),
+                        ),
+                        const SizedBox(height: 14),
+                      ],
+                      _sectionLabel('Kata Amount (full or partial)'),
+                      const SizedBox(height: 6),
+                      _tapableAmount(
+                          value:
                               'Rs ${ctrl.kataAmount.value.toStringAsFixed(0)}',
-                              AppColors.orange),
-                          const SizedBox(height: 4),
-                          _amountRow(
-                              'Cash portion',
-                              'Rs ${ctrl.cashPortion.toStringAsFixed(0)}',
-                              AppColors.green),
-                        ]),
-                      ),
+                          hint: false,
+                          onTap: () =>
+                              ctrl.openNumpad('kata', ctrl.kataAmount.value),
+                          color: AppColors.orange),
+                      const SizedBox(height: 8),
+                      Row(children: [
+                        _splitBtn('Full', total, ctrl),
+                        const SizedBox(width: 6),
+                        _splitBtn('Half', total / 2, ctrl),
+                        const SizedBox(width: 6),
+                        _splitBtn('Rs 500', 500, ctrl),
+                        const SizedBox(width: 6),
+                        _splitBtn('Rs 1,000', 1000, ctrl),
+                      ]),
+                      if (ctrl.kataAmount.value < total &&
+                          ctrl.kataAmount.value > 0) ...[
+                        const SizedBox(height: 12),
+                        Container(
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                              color: AppColors.primary.withOpacity(0.06),
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(
+                                  color: AppColors.primary.withOpacity(0.25))),
+                          child: Column(children: [
+                            _amountRow(
+                                'Kata portion',
+                                'Rs ${ctrl.kataAmount.value.toStringAsFixed(0)}',
+                                AppColors.orange),
+                            const SizedBox(height: 4),
+                            _amountRow(
+                                'Cash portion',
+                                'Rs ${ctrl.cashPortion.toStringAsFixed(0)}',
+                                AppColors.green),
+                          ]),
+                        ),
+                      ],
                     ],
-                  ],
-                  const SizedBox(height: 18),
-                  _confirmButton(ctrl, type, total),
-                ])),
-          ]),
+                    const SizedBox(height: 18),
+                    _confirmButton(ctrl, type, total),
+                    const SizedBox(height: 8),
+                    Text(
+                        type == CheckoutType.cash
+                            ? 'Type the amount  ·  Enter = complete sale  ·  Esc = back'
+                            : 'Enter = complete sale  ·  Esc = back',
+                        style: TextStyle(color: C.textMuted, fontSize: 10.5)),
+                  ])),
+            ]),
+          ),
         ),
       );
     });
+  }
+
+  /// Enter pressed in the payment box.
+  void _submit(PosController ctrl, CheckoutType type, double total) {
+    if (_canConfirm(ctrl, type, total)) {
+      ctrl.completeSale();
+      return;
+    }
+    if (type == CheckoutType.cash) {
+      final short = total - ctrl.cashReceived.value;
+      Get.snackbar(
+          '⚠️ Amount Short',
+          'Customer gave Rs ${ctrl.cashReceived.value.toStringAsFixed(0)}; '
+              'Rs ${short.toStringAsFixed(0)} more needed',
+          backgroundColor: const Color(0xFF2A1E00),
+          colorText: const Color(0xFFFFB020),
+          duration: const Duration(seconds: 2));
+    }
   }
 
   Widget _splitBtn(String label, double amount, PosController ctrl) => Expanded(
@@ -1954,157 +2367,192 @@ class _PaymentModal extends StatelessWidget {
 class _ReceiptModal extends StatelessWidget {
   _ReceiptModal();
 
+  /// Enter: print the receipt and start the next sale at once.
+  Future<void> _printAndNew(PosController ctrl) async {
+    if (!ctrl.showReceiptModal.value) return; // already closed (double Enter)
+    final sale = ctrl.lastSale.value;
+    final items = ctrl.lastSaleItems.toList();
+    ctrl.showReceiptModal.value = false; // new sale is ready right away
+    if (sale == null) return;
+    try {
+      await ReceiptService.instance.printReceipt(sale: sale, items: items);
+    } catch (e) {
+      Get.snackbar('🖨️ Print failed', e.toString(),
+          backgroundColor: const Color(0xFF2A1A1A),
+          colorText: const Color(0xFFFF4D6A));
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final ctrl = Get.find<PosController>();
-    return Dialog(
-      backgroundColor: Colors.transparent,
-      child: Container(
-        width: 380,
-        constraints: BoxConstraints(
-            maxHeight: MediaQuery.of(context).size.height * 0.85),
-        decoration: BoxDecoration(
-            color: C.card,
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: C.cardBorder)),
-        child: Obx(() {
-          final sale = ctrl.lastSale.value;
-          final items = ctrl.lastSaleItems.toList();
-          if (sale == null) return const SizedBox.shrink();
-          return Column(mainAxisSize: MainAxisSize.min, children: [
-            Container(
-                padding: const EdgeInsets.all(20),
+    return _KeyModal(
+      onKey: (e) {
+        if (_isEnter(e)) {
+          _printAndNew(ctrl);
+          return true;
+        }
+        if (e.logicalKey == LogicalKeyboardKey.escape) {
+          ctrl.showReceiptModal.value = false; // new sale without printing
+          return true;
+        }
+        return false;
+      },
+      child: Dialog(
+        backgroundColor: Colors.transparent,
+        child: Container(
+          width: 380,
+          constraints: BoxConstraints(
+              maxHeight: MediaQuery.of(context).size.height * 0.85),
+          decoration: BoxDecoration(
+              color: C.card,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: C.cardBorder)),
+          child: Obx(() {
+            final sale = ctrl.lastSale.value;
+            final items = ctrl.lastSaleItems.toList();
+            if (sale == null) return const SizedBox.shrink();
+            return Column(mainAxisSize: MainAxisSize.min, children: [
+              Container(
+                  padding: const EdgeInsets.all(20),
+                  child: Column(children: [
+                    Container(
+                        width: 48,
+                        height: 48,
+                        decoration: BoxDecoration(
+                            color: AppColors.green.withOpacity(0.12),
+                            shape: BoxShape.circle),
+                        child: const Center(
+                            child: Text('✅', style: TextStyle(fontSize: 22)))),
+                    const SizedBox(height: 10),
+                    Text('Sale Complete!',
+                        style: TextStyle(
+                            color: C.text,
+                            fontSize: 17,
+                            fontWeight: FontWeight.w800)),
+                    const SizedBox(height: 4),
+                    Text(sale.invoiceNo,
+                        style: TextStyle(color: C.textSub, fontSize: 12)),
+                  ])),
+              Divider(color: C.cardBorder, height: 1),
+              Flexible(
+                  child: SingleChildScrollView(
+                padding: const EdgeInsets.all(16),
                 child: Column(children: [
-                  Container(
-                      width: 48,
-                      height: 48,
-                      decoration: BoxDecoration(
-                          color: AppColors.green.withOpacity(0.12),
-                          shape: BoxShape.circle),
-                      child: const Center(
-                          child: Text('✅', style: TextStyle(fontSize: 22)))),
-                  const SizedBox(height: 10),
-                  Text('Sale Complete!',
-                      style: TextStyle(
-                          color: C.text,
-                          fontSize: 17,
-                          fontWeight: FontWeight.w800)),
-                  const SizedBox(height: 4),
-                  Text(sale.invoiceNo,
-                      style: TextStyle(color: C.textSub, fontSize: 12)),
-                ])),
-            Divider(color: C.cardBorder, height: 1),
-            Flexible(
-                child: SingleChildScrollView(
-              padding: const EdgeInsets.all(16),
-              child: Column(children: [
-                // ── CHANGED: qtyLabel so 0.5 kg doesn't print ×0.5000
-                ...items.map((item) => Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 4),
-                    child: Row(children: [
-                      Expanded(
-                          child: Text('${item.productName} ×${item.qtyLabel}',
-                              style:
-                                  TextStyle(color: C.textSub, fontSize: 12))),
-                      Text('Rs ${item.subtotal.toStringAsFixed(0)}',
-                          style: TextStyle(
-                              color: C.text,
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600)),
-                    ]))),
-                Divider(color: C.cardBorder, height: 14),
-                if (sale.discountAmount > 0)
+                  // ── CHANGED: qtyLabel so 0.5 kg doesn't print ×0.5000
+                  ...items.map((item) => Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 4),
+                      child: Row(children: [
+                        Expanded(
+                            child: Text('${item.productName} ×${item.qtyLabel}',
+                                style:
+                                    TextStyle(color: C.textSub, fontSize: 12))),
+                        Text('Rs ${item.subtotal.toStringAsFixed(0)}',
+                            style: TextStyle(
+                                color: C.text,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600)),
+                      ]))),
+                  Divider(color: C.cardBorder, height: 14),
+                  if (sale.discountAmount > 0)
+                    _receiptRow(
+                        'Discount',
+                        '- Rs ${sale.discountAmount.toStringAsFixed(0)}',
+                        AppColors.green),
                   _receiptRow(
-                      'Discount',
-                      '- Rs ${sale.discountAmount.toStringAsFixed(0)}',
-                      AppColors.green),
-                _receiptRow(
-                    'Total', 'Rs ${sale.total.toStringAsFixed(0)}', C.text,
-                    bold: true),
-                _receiptRow(
-                    'Paid (${sale.paymentMethod})',
-                    'Rs ${sale.cashReceived.toStringAsFixed(0)}',
-                    AppColors.primary),
-                if (sale.change > 0)
-                  _receiptRow('Change', 'Rs ${sale.change.toStringAsFixed(0)}',
-                      AppColors.green),
-              ]),
-            )),
-            Padding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
-                child: Row(children: [
-                  Expanded(
-                      child: GestureDetector(
-                    onTap: () => ReceiptService.instance
-                        .printReceipt(sale: sale, items: items),
-                    child: Container(
-                        padding: const EdgeInsets.symmetric(vertical: 12),
-                        margin: const EdgeInsets.only(right: 8),
-                        decoration: BoxDecoration(
-                            color: C.bg,
-                            borderRadius: BorderRadius.circular(10),
-                            border: Border.all(color: C.cardBorder)),
-                        child: Row(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Icon(Icons.print_rounded,
-                                  color: C.textSub, size: 16),
-                              SizedBox(width: 6),
-                              Text('Print',
-                                  style: TextStyle(
-                                      color: C.textSub,
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.w600)),
-                            ])),
-                  )),
-                  Expanded(
-                      child: GestureDetector(
-                    onTap: () => ReceiptService.instance
-                        .savePdf(sale: sale, items: items),
-                    child: Container(
-                        padding: const EdgeInsets.symmetric(vertical: 12),
-                        margin: const EdgeInsets.only(right: 8),
-                        decoration: BoxDecoration(
-                            color: C.bg,
-                            borderRadius: BorderRadius.circular(10),
-                            border: Border.all(color: C.cardBorder)),
-                        child: Row(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Icon(Icons.picture_as_pdf_rounded,
-                                  color: C.textSub, size: 16),
-                              SizedBox(width: 6),
-                              Text('Save PDF',
-                                  style: TextStyle(
-                                      color: C.textSub,
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.w600)),
-                            ])),
-                  )),
-                  Expanded(
-                      child: GestureDetector(
-                    onTap: () => ctrl.showReceiptModal.value = false,
-                    child: Container(
-                        padding: const EdgeInsets.symmetric(vertical: 12),
-                        decoration: BoxDecoration(
-                            color: AppColors.primary,
-                            borderRadius: BorderRadius.circular(10)),
-                        child: const Row(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Icon(Icons.add_rounded,
-                                  color: Colors.white, size: 16),
-                              SizedBox(width: 6),
-                              Text('New Sale',
-                                  style: TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.w700)),
-                            ])),
-                  )),
-                ])),
-          ]);
-        }),
+                      'Total', 'Rs ${sale.total.toStringAsFixed(0)}', C.text,
+                      bold: true),
+                  _receiptRow(
+                      'Paid (${sale.paymentMethod})',
+                      'Rs ${sale.cashReceived.toStringAsFixed(0)}',
+                      AppColors.primary),
+                  if (sale.change > 0)
+                    _receiptRow(
+                        'Change',
+                        'Rs ${sale.change.toStringAsFixed(0)}',
+                        AppColors.green),
+                ]),
+              )),
+              Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Text('Enter = print & new sale  ·  Esc = new sale',
+                      style: TextStyle(color: C.textMuted, fontSize: 10.5))),
+              Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
+                  child: Row(children: [
+                    Expanded(
+                        child: GestureDetector(
+                      onTap: () => ReceiptService.instance
+                          .printReceipt(sale: sale, items: items),
+                      child: Container(
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                          margin: const EdgeInsets.only(right: 8),
+                          decoration: BoxDecoration(
+                              color: C.bg,
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(color: C.cardBorder)),
+                          child: Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Icon(Icons.print_rounded,
+                                    color: C.textSub, size: 16),
+                                SizedBox(width: 6),
+                                Text('Print',
+                                    style: TextStyle(
+                                        color: C.textSub,
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w600)),
+                              ])),
+                    )),
+                    Expanded(
+                        child: GestureDetector(
+                      onTap: () => ReceiptService.instance
+                          .savePdf(sale: sale, items: items),
+                      child: Container(
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                          margin: const EdgeInsets.only(right: 8),
+                          decoration: BoxDecoration(
+                              color: C.bg,
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(color: C.cardBorder)),
+                          child: Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Icon(Icons.picture_as_pdf_rounded,
+                                    color: C.textSub, size: 16),
+                                SizedBox(width: 6),
+                                Text('Save PDF',
+                                    style: TextStyle(
+                                        color: C.textSub,
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w600)),
+                              ])),
+                    )),
+                    Expanded(
+                        child: GestureDetector(
+                      onTap: () => ctrl.showReceiptModal.value = false,
+                      child: Container(
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                          decoration: BoxDecoration(
+                              color: AppColors.primary,
+                              borderRadius: BorderRadius.circular(10)),
+                          child: const Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Icon(Icons.add_rounded,
+                                    color: Colors.white, size: 16),
+                                SizedBox(width: 6),
+                                Text('New Sale',
+                                    style: TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w700)),
+                              ])),
+                    )),
+                  ])),
+            ]);
+          }),
+        ),
       ),
     );
   }
@@ -2247,8 +2695,7 @@ class _CustomerList extends StatelessWidget {
               color: isSelected
                   ? AppColors.primary.withOpacity(0.06)
                   : Colors.transparent,
-              padding:
-                  const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
               child: Row(children: [
                 Container(
                     width: 36,
@@ -2333,34 +2780,59 @@ class _AddCustomerFormState extends State<_AddCustomerForm> {
           required void Function(String) onSubmit}) =>
       Padding(
         padding: const EdgeInsets.only(bottom: 10),
-        child: TextField(
-          controller: c,
-          focusNode: focus,
-          autofocus: autofocus,
-          keyboardType: type,
-          textInputAction: action,
-          onSubmitted: onSubmit,
-          style: TextStyle(color: C.text, fontSize: 13),
-          decoration: InputDecoration(
-            labelText: label,
-            labelStyle: TextStyle(color: C.textSub, fontSize: 12),
-            prefixIcon: Icon(icon, color: C.textSub, size: 16),
-            filled: true,
-            fillColor: C.bg,
-            isDense: true,
-            contentPadding: const EdgeInsets.symmetric(vertical: 11),
-            border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(8),
-                borderSide: BorderSide(color: C.cardBorder)),
-            enabledBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(8),
-                borderSide: BorderSide(color: C.cardBorder)),
-            focusedBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(8),
-                borderSide: const BorderSide(color: AppColors.primary)),
+        // Enter (physical keyboard) is taken here: next box, or save on the
+        // last one. Esc = back. The touch keyboard's Enter comes through
+        // onEditingComplete.
+        child: Focus(
+          canRequestFocus: false,
+          skipTraversal: true,
+          onKeyEvent: (n, e) {
+            if (e is! KeyDownEvent) return KeyEventResult.ignored;
+            if (_isEnter(e)) {
+              onSubmit(c.text);
+              return KeyEventResult.handled;
+            }
+            if (e.logicalKey == LogicalKeyboardKey.escape) {
+              ctrl.addingCustomer.value = false;
+              return KeyEventResult.handled;
+            }
+            return KeyEventResult.ignored;
+          },
+          child: TextField(
+            controller: c,
+            focusNode: focus,
+            autofocus: autofocus,
+            keyboardType: type,
+            textInputAction: action,
+            onEditingComplete: () => onSubmit(c.text),
+            style: TextStyle(color: C.text, fontSize: 13),
+            decoration: InputDecoration(
+              labelText: label,
+              labelStyle: TextStyle(color: C.textSub, fontSize: 12),
+              prefixIcon: Icon(icon, color: C.textSub, size: 16),
+              filled: true,
+              fillColor: C.bg,
+              isDense: true,
+              contentPadding: const EdgeInsets.symmetric(vertical: 11),
+              border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(8),
+                  borderSide: BorderSide(color: C.cardBorder)),
+              enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(8),
+                  borderSide: BorderSide(color: C.cardBorder)),
+              focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(8),
+                  borderSide: const BorderSide(color: AppColors.primary)),
+            ),
           ),
         ),
       );
+
+  /// Last Enter: save (a missing name sends the cursor back to the name).
+  void _save() {
+    if (ctrl.newCustName.text.trim().isEmpty) _nameF.requestFocus();
+    ctrl.saveNewCustomer();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -2379,7 +2851,7 @@ class _AddCustomerFormState extends State<_AddCustomerForm> {
             Icons.location_on_rounded,
             focus: _addrF,
             action: TextInputAction.done,
-            onSubmit: (_) => ctrl.saveNewCustomer()),
+            onSubmit: (_) => _save()),
         const SizedBox(height: 4),
         Row(children: [
           Expanded(
@@ -2395,7 +2867,7 @@ class _AddCustomerFormState extends State<_AddCustomerForm> {
           Expanded(
             flex: 2,
             child: ElevatedButton.icon(
-              onPressed: ctrl.saveNewCustomer,
+              onPressed: _save,
               icon: const Icon(Icons.check_rounded, size: 16),
               label: const Text('Save & Select'),
               style: ElevatedButton.styleFrom(
@@ -2421,111 +2893,144 @@ class _NumpadModal extends StatelessWidget {
     final ctrl = Get.find<PosController>();
     final keys = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '.', '0', '⌫'];
 
-    return Dialog(
-      backgroundColor: Colors.transparent,
-      child: Container(
-        width: 280,
-        decoration: BoxDecoration(
-            color: C.card,
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: C.cardBorder)),
-        child: Obx(() => Column(mainAxisSize: MainAxisSize.min, children: [
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.fromLTRB(20, 20, 20, 14),
-                decoration: BoxDecoration(
-                    border: Border(bottom: BorderSide(color: C.cardBorder))),
-                child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        // ── CHANGE 6: label per target, qty_ added ──────────
-                        ctrl.numpadTarget.value == 'cash'
-                            ? 'Cash Received'
-                            : ctrl.numpadTarget.value == 'kata'
-                                ? 'Kata Amount'
-                                : ctrl.numpadTarget.value.startsWith('price_')
-                                    ? 'Sale Price (Rs)'
-                                    : ctrl.numpadTarget.value.startsWith('qty_')
-                                        ? 'Quantity'
-                                        : ctrl.discountIsAmount.value
-                                            ? 'Discount (Rs)'
-                                            : 'Discount %',
-                        style: TextStyle(color: C.textSub, fontSize: 11),
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                          ctrl.numpadValue.value.isEmpty
-                              ? '0'
-                              : ctrl.numpadValue.value,
-                          style: TextStyle(
-                              color: C.text,
-                              fontSize: 32,
-                              fontWeight: FontWeight.w700)),
+    return _KeyModal(
+      onKey: (e) {
+        final k = e.logicalKey;
+        if (_isEnter(e) || k == LogicalKeyboardKey.escape) {
+          ctrl.showNumpad.value = false;
+          return true;
+        }
+        if (k == LogicalKeyboardKey.backspace) {
+          ctrl.appendNumpad('⌫');
+          return true;
+        }
+        if (ctrl.numpadTarget.value == 'discount') {
+          if (k == LogicalKeyboardKey.keyR) {
+            ctrl.setDiscountMode(amount: true); // R = Rs
+            return true;
+          }
+          if (k == LogicalKeyboardKey.keyP) {
+            ctrl.setDiscountMode(amount: false); // P = percent
+            return true;
+          }
+        }
+        final ch = e.character;
+        if (ch != null && ch.length == 1 && '0123456789.'.contains(ch)) {
+          ctrl.appendNumpad(ch);
+          return true;
+        }
+        return false;
+      },
+      child: Dialog(
+        backgroundColor: Colors.transparent,
+        child: Container(
+          width: 280,
+          decoration: BoxDecoration(
+              color: C.card,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: C.cardBorder)),
+          child: Obx(() => Column(mainAxisSize: MainAxisSize.min, children: [
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.fromLTRB(20, 20, 20, 14),
+                  decoration: BoxDecoration(
+                      border: Border(bottom: BorderSide(color: C.cardBorder))),
+                  child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          // ── CHANGE 6: label per target, qty_ added ──────────
+                          ctrl.numpadTarget.value == 'cash'
+                              ? 'Cash Received'
+                              : ctrl.numpadTarget.value == 'kata'
+                                  ? 'Kata Amount'
+                                  : ctrl.numpadTarget.value.startsWith('price_')
+                                      ? 'Sale Price (Rs)'
+                                      : ctrl.numpadTarget.value
+                                              .startsWith('qty_')
+                                          ? 'Quantity'
+                                          : ctrl.discountIsAmount.value
+                                              ? 'Discount (Rs)'
+                                              : 'Discount %',
+                          style: TextStyle(color: C.textSub, fontSize: 11),
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                            ctrl.numpadValue.value.isEmpty
+                                ? '0'
+                                : ctrl.numpadValue.value,
+                            style: TextStyle(
+                                color: C.text,
+                                fontSize: 32,
+                                fontWeight: FontWeight.w700)),
+                      ]),
+                ),
+                // Discount can be a percent or a fixed Rs amount.
+                if (ctrl.numpadTarget.value == 'discount')
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+                    child: Row(children: [
+                      _discModeBtn(
+                          ctrl, '%', !ctrl.discountIsAmount.value, false),
+                      const SizedBox(width: 8),
+                      _discModeBtn(
+                          ctrl, 'Rs', ctrl.discountIsAmount.value, true),
                     ]),
-              ),
-              // Discount can be a percent or a fixed Rs amount.
-              if (ctrl.numpadTarget.value == 'discount')
+                  ),
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
-                  child: Row(children: [
-                    _discModeBtn(ctrl, '%', !ctrl.discountIsAmount.value, false),
-                    const SizedBox(width: 8),
-                    _discModeBtn(ctrl, 'Rs', ctrl.discountIsAmount.value, true),
-                  ]),
+                  padding: const EdgeInsets.all(12),
+                  child: GridView.builder(
+                    shrinkWrap: true,
+                    physics: const NeverScrollableScrollPhysics(),
+                    gridDelegate:
+                        const SliverGridDelegateWithFixedCrossAxisCount(
+                            crossAxisCount: 3,
+                            crossAxisSpacing: 8,
+                            mainAxisSpacing: 8,
+                            childAspectRatio: 1.6),
+                    itemCount: keys.length,
+                    itemBuilder: (_, i) {
+                      final k = keys[i];
+                      final isDel = k == '⌫';
+                      return GestureDetector(
+                        onTap: () => ctrl.appendNumpad(k),
+                        child: Container(
+                          decoration: BoxDecoration(
+                              color:
+                                  isDel ? AppColors.red.withOpacity(0.1) : C.bg,
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(color: C.cardBorder)),
+                          child: Center(
+                              child: Text(k,
+                                  style: TextStyle(
+                                      color: isDel ? AppColors.red : C.text,
+                                      fontSize: isDel ? 18 : 20,
+                                      fontWeight: FontWeight.w600))),
+                        ),
+                      );
+                    },
+                  ),
                 ),
-              Padding(
-                padding: const EdgeInsets.all(12),
-                child: GridView.builder(
-                  shrinkWrap: true,
-                  physics: const NeverScrollableScrollPhysics(),
-                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                      crossAxisCount: 3,
-                      crossAxisSpacing: 8,
-                      mainAxisSpacing: 8,
-                      childAspectRatio: 1.6),
-                  itemCount: keys.length,
-                  itemBuilder: (_, i) {
-                    final k = keys[i];
-                    final isDel = k == '⌫';
-                    return GestureDetector(
-                      onTap: () => ctrl.appendNumpad(k),
-                      child: Container(
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 14),
+                  child: GestureDetector(
+                    onTap: () => ctrl.showNumpad.value = false,
+                    child: Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.symmetric(vertical: 12),
                         decoration: BoxDecoration(
-                            color:
-                                isDel ? AppColors.red.withOpacity(0.1) : C.bg,
-                            borderRadius: BorderRadius.circular(8),
-                            border: Border.all(color: C.cardBorder)),
-                        child: Center(
-                            child: Text(k,
-                                style: TextStyle(
-                                    color: isDel ? AppColors.red : C.text,
-                                    fontSize: isDel ? 18 : 20,
-                                    fontWeight: FontWeight.w600))),
-                      ),
-                    );
-                  },
+                            color: AppColors.primary,
+                            borderRadius: BorderRadius.circular(10)),
+                        child: const Text('Done',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 15,
+                                fontWeight: FontWeight.w700))),
+                  ),
                 ),
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(12, 0, 12, 14),
-                child: GestureDetector(
-                  onTap: () => ctrl.showNumpad.value = false,
-                  child: Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.symmetric(vertical: 12),
-                      decoration: BoxDecoration(
-                          color: AppColors.primary,
-                          borderRadius: BorderRadius.circular(10)),
-                      child: const Text('Done',
-                          textAlign: TextAlign.center,
-                          style: TextStyle(
-                              color: Colors.white,
-                              fontSize: 15,
-                              fontWeight: FontWeight.w700))),
-                ),
-              ),
-            ])),
+              ])),
+        ),
       ),
     );
   }
@@ -2540,8 +3045,7 @@ Widget _discModeBtn(PosController ctrl, String label, bool on, bool amount) =>
           decoration: BoxDecoration(
             color: on ? AppColors.primary : C.bg,
             borderRadius: BorderRadius.circular(8),
-            border:
-                Border.all(color: on ? AppColors.primary : C.cardBorder),
+            border: Border.all(color: on ? AppColors.primary : C.cardBorder),
           ),
           child: Center(
               child: Text(label,

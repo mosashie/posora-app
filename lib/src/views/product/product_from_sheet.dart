@@ -8,9 +8,11 @@ import 'package:posora/src/controllers/settings_controller.dart';
 import 'package:posora/src/models/app_models.dart';
 
 import 'package:posora/src/theme/ai_app_theme.dart';
+
 import 'package:posora/src/utils/barcode_utils.dart';
 import 'package:posora/src/utils/scanner_services.dart';
 import 'package:posora/src/views/product/print_labels_dialog.dart';
+import 'package:posora/src/views/widget/colour_autocomplete.dart';
 
 class ProductFormSheet extends StatefulWidget {
   final ProductModel? product;
@@ -45,6 +47,8 @@ class _ProductFormSheetState extends State<ProductFormSheet> {
   final _costFocus = FocusNode();
   final _stockFocus = FocusNode();
   final _alertFocus = FocusNode();
+  final _categoryFocus = FocusNode(); // arrows pick the category
+  final _unitFocus = FocusNode(); // arrows pick the unit
 
   /// When a barcode scanner just typed into the barcode field, ignore the
   /// Enter it sends so a scan never saves the product by accident.
@@ -61,8 +65,7 @@ class _ProductFormSheetState extends State<ProductFormSheet> {
   // Always on for Shoe / Clothes stores; any other store can switch it on
   // from the form (button under the name).
   bool _showVariants = false;
-  bool get _storeHasVariants =>
-      Get.find<SettingsController>().profile.variants;
+  bool get _storeHasVariants => Get.find<SettingsController>().profile.variants;
   bool get _variants => _storeHasVariants || _showVariants;
 
   // Expiry only makes sense for grocery-type stores (or a product that
@@ -73,8 +76,7 @@ class _ProductFormSheetState extends State<ProductFormSheet> {
 
   /// Product name without the " - COLOUR - SIZE" part we add on save.
   static String _baseName(ProductModel p) {
-    final tail =
-        [p.color, p.size].where((e) => e.isNotEmpty).join(' - ');
+    final tail = [p.color, p.size].where((e) => e.isNotEmpty).join(' - ');
     if (tail.isNotEmpty && p.name.endsWith(' - $tail')) {
       return p.name.substring(0, p.name.length - tail.length - 3);
     }
@@ -194,6 +196,11 @@ class _ProductFormSheetState extends State<ProductFormSheet> {
     }
     _expiryDate = p?.expiryDate;
 
+    // Keyboard: taken before the text boxes see it (see _hwKey).
+    HardwareKeyboard.instance.addHandler(_hwKey);
+    _categoryFocus.addListener(_refreshFocusRing);
+    _unitFocus.addListener(_refreshFocusRing);
+
     // Scanner on barcode field focus
     _barcodeFocus.addListener(() {
       if (_barcodeFocus.hasFocus) {
@@ -207,6 +214,194 @@ class _ProductFormSheetState extends State<ProductFormSheet> {
     });
   }
 
+  // ── Keyboard navigation ────────────────────────────────────────────────
+  // Every box is a stop, in the order you see them:
+  //   Name · Article · Colour · Size · CATEGORY · Price · Cost · Stock ·
+  //   UNIT · Low stock · Barcode
+  //   Enter / Down → next stop      Up → previous stop
+  //   Left / Right → previous / next stop when the cursor is at the start /
+  //                  end of the text (otherwise the cursor moves)
+  //   In CATEGORY and UNIT the arrows change the choice; past the first / last
+  //   one they move on to the neighbouring box.
+  // Boxes that are not on screen are skipped. Enter on the last box saves.
+
+  List<(FocusNode, TextEditingController?)> get _navFields => [
+        (_nameFocus, _nameCtrl),
+        if (_variants) ...[
+          (_articleFocus, _articleCtrl),
+          (_colorFocus, _colorCtrl),
+          (_sizeFocus, _sizeCtrl),
+        ],
+        (_categoryFocus, null),
+        (_priceFocus, _priceCtrl),
+        (_costFocus, _costCtrl),
+        (_stockFocus, _stockCtrl),
+        (_unitFocus, null),
+        (_alertFocus, _alertCtrl),
+        (_barcodeFocus, _barcodeCtrl),
+      ];
+
+  void _refreshFocusRing() {
+    if (mounted) setState(() {});
+  }
+
+  void _moveFocus(FocusNode from, int delta) {
+    final order = _navFields.map((e) => e.$1).toList();
+    final i = order.indexOf(from);
+    if (i < 0) return;
+    final j = i + delta;
+    if (j < 0 || j >= order.length) return;
+    order[j].requestFocus();
+  }
+
+  // Enter. On desktop the same Enter can reach us twice (the key AND the
+  // text-input "submit" at the box we just moved to), which skipped a box.
+  // So Enter is taken from the key (the platform submit is then not sent),
+  // and any second Enter within 300 ms is ignored.
+  DateTime? _lastEnterAt;
+  VoidCallback? _colourPick; // picks the highlighted colour of the open list
+
+  void _onEnter(FocusNode node) {
+    final now = DateTime.now();
+    final last = _lastEnterAt;
+    if (last != null &&
+        now.difference(last) < const Duration(milliseconds: 300)) {
+      return;
+    }
+    _lastEnterAt = now;
+
+    if (node == _colorFocus) {
+      // 1st Enter completes the highlighted colour, the next one moves on
+      final before = _colorCtrl.text;
+      _colourPick?.call();
+      if (_colorCtrl.text != before) return;
+    }
+    if (node == _barcodeFocus) {
+      // last box → save (but not the Enter a barcode scanner sends)
+      final t = _lastScanAt;
+      if (t != null && now.difference(t) < const Duration(milliseconds: 700)) {
+        return;
+      }
+      _save();
+      return;
+    }
+    _moveFocus(node, 1);
+  }
+
+  /// Keyboard handler for the whole form (HardwareKeyboard handlers run
+  /// before the focused text box, so nothing can swallow the arrows).
+  bool _hwKey(KeyEvent event) {
+    if (!mounted || event is! KeyDownEvent) return false;
+    final hw = HardwareKeyboard.instance;
+    if (hw.isShiftPressed ||
+        hw.isControlPressed ||
+        hw.isMetaPressed ||
+        hw.isAltPressed) {
+      return false; // selecting text, shortcuts …
+    }
+    final cur = FocusManager.instance.primaryFocus;
+    if (cur == null) return false;
+    final stops = _navFields;
+    final idx = stops.indexWhere((e) => e.$1 == cur);
+    if (idx < 0) return false; // focus is not in one of our boxes
+
+    final key = event.logicalKey;
+    final up = key == LogicalKeyboardKey.arrowUp;
+    final down = key == LogicalKeyboardKey.arrowDown;
+    final left = key == LogicalKeyboardKey.arrowLeft;
+    final right = key == LogicalKeyboardKey.arrowRight;
+
+    if (key == LogicalKeyboardKey.enter ||
+        key == LogicalKeyboardKey.numpadEnter) {
+      _onEnter(cur);
+      return true;
+    }
+    if (!(up || down || left || right)) return false;
+
+    // ── choice boxes ─────────────────────────────────────────────────────
+    if (cur == _categoryFocus) {
+      final cats = ctrl.categories;
+      final i = cats.indexWhere((c) => c.id == _selectedCategoryId);
+      if (up || left) {
+        if (i > 0) {
+          setState(() => _selectedCategoryId = cats[i - 1].id);
+        } else {
+          _moveFocus(cur, -1);
+        }
+      } else {
+        if (i < cats.length - 1) {
+          setState(() => _selectedCategoryId = cats[i + 1].id);
+        } else {
+          _moveFocus(cur, 1);
+        }
+      }
+      return true;
+    }
+    if (cur == _unitFocus) {
+      final i = _units.indexOf(_selectedUnit);
+      if (up || left) {
+        if (i > 0) {
+          setState(() => _selectedUnit = _units[i - 1]);
+        } else {
+          _moveFocus(cur, -1);
+        }
+      } else {
+        if (i < _units.length - 1) {
+          setState(() => _selectedUnit = _units[i + 1]);
+        } else {
+          _moveFocus(cur, 1);
+        }
+      }
+      return true;
+    }
+
+    // ── text boxes ───────────────────────────────────────────────────────
+    final c = stops[idx].$2!;
+    final sel = c.selection;
+    final len = c.text.length;
+    // a box entered with its text selected counts as "at the edge"
+    final all = sel.isValid && sel.start == 0 && sel.end == len;
+    final atStart = !sel.isValid || all || (sel.isCollapsed && sel.start == 0);
+    final atEnd = !sel.isValid || all || (sel.isCollapsed && sel.end == len);
+    // the open colour list uses Up / Down itself
+    final listOpen =
+        cur == _colorFocus && ColourAutocomplete.hasOptions(_colorCtrl.text);
+
+    if (down && !listOpen) {
+      _moveFocus(cur, 1);
+      return true;
+    }
+    if (up && !listOpen) {
+      _moveFocus(cur, -1);
+      return true;
+    }
+    if (left && atStart) {
+      _moveFocus(cur, -1);
+      return true;
+    }
+    if (right && atEnd) {
+      _moveFocus(cur, 1);
+      return true;
+    }
+    return false;
+  }
+
+  /// A choice box (category / unit) that shows when the keyboard is on it.
+  Widget _choiceBox(FocusNode node, Widget child) => Focus(
+        focusNode: node,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 120),
+          padding: const EdgeInsets.all(4),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+                color: node.hasFocus ? AppColors.primary : Colors.transparent,
+                width: 1.6),
+          ),
+          child: child,
+        ),
+      );
+
   void _restorePosScanner() {
     try {
       // back to the visible screen's own scanner (nobody when not on POS)
@@ -216,6 +411,9 @@ class _ProductFormSheetState extends State<ProductFormSheet> {
 
   @override
   void dispose() {
+    HardwareKeyboard.instance.removeHandler(_hwKey);
+    _categoryFocus.dispose();
+    _unitFocus.dispose();
     _restorePosScanner();
     _barcodeFocus.dispose();
     _nameFocus.dispose();
@@ -283,10 +481,22 @@ class _ProductFormSheetState extends State<ProductFormSheet> {
     if (picked != null) setState(() => _expiryDate = picked);
   }
 
-  void _generateBarcode() {
-    final code = ctrl.newUniqueBarcode(
-        exceptId: _isEditing ? widget.product!.id : null);
-    setState(() => _barcodeCtrl.text = code);
+  Future<void> _generateBarcode() async {
+    final exceptId = _isEditing ? widget.product!.id : null;
+    final article = _variants ? _articleCtrl.text.trim() : '';
+    String code;
+    if (article.isNotEmpty) {
+      // Shoe-type: 12341234-GY-31 (article code - colour - size)
+      final sizes = _parseSizes(_sizeCtrl.text);
+      code = await ctrl.newVariantBarcode(
+          article: article,
+          color: _colorCtrl.text.trim(),
+          size: sizes.isNotEmpty ? sizes.first : _sizeCtrl.text.trim(),
+          exceptId: exceptId);
+    } else {
+      code = ctrl.newUniqueBarcode(exceptId: exceptId);
+    }
+    if (mounted) setState(() => _barcodeCtrl.text = code);
   }
 
   void _printLabels() {
@@ -338,7 +548,9 @@ class _ProductFormSheetState extends State<ProductFormSheet> {
     final article = _variants ? _articleCtrl.text.trim() : '';
     final color = _variants ? _colorCtrl.text.trim() : '';
     final sizes = _variants ? _parseSizes(_sizeCtrl.text) : <String>[];
-    final size = _variants ? (sizes.length == 1 ? sizes.first : _sizeCtrl.text.trim()) : '';
+    final size = _variants
+        ? (sizes.length == 1 ? sizes.first : _sizeCtrl.text.trim())
+        : '';
 
     // Several sizes typed → one product per size, each with its own barcode.
     if (!_isEditing && _variants && sizes.length > 1) {
@@ -412,8 +624,7 @@ class _ProductFormSheetState extends State<ProductFormSheet> {
           width: 40,
           height: 4,
           decoration: BoxDecoration(
-              color: C.cardBorder,
-              borderRadius: BorderRadius.circular(2)),
+              color: C.cardBorder, borderRadius: BorderRadius.circular(2)),
         ),
         // Header
         Padding(
@@ -423,14 +634,11 @@ class _ProductFormSheetState extends State<ProductFormSheet> {
             const SizedBox(width: 10),
             Text(_isEditing ? 'Edit Product' : 'Add New Product',
                 style: TextStyle(
-                    color: C.text,
-                    fontSize: 17,
-                    fontWeight: FontWeight.w700)),
+                    color: C.text, fontSize: 17, fontWeight: FontWeight.w700)),
             const Spacer(),
             GestureDetector(
               onTap: () => Get.back(),
-              child: Icon(Icons.close_rounded,
-                  color: C.textSub, size: 20),
+              child: Icon(Icons.close_rounded, color: C.textSub, size: 20),
             ),
           ]),
         ),
@@ -461,14 +669,11 @@ class _ProductFormSheetState extends State<ProductFormSheet> {
                         width: 44,
                         height: 44,
                         decoration: BoxDecoration(
-                          color: sel
-                              ? AppColors.primary.withOpacity(0.15)
-                              : C.bg,
+                          color:
+                              sel ? AppColors.primary.withOpacity(0.15) : C.bg,
                           borderRadius: BorderRadius.circular(10),
                           border: Border.all(
-                              color: sel
-                                  ? AppColors.primary
-                                  : C.cardBorder,
+                              color: sel ? AppColors.primary : C.cardBorder,
                               width: sel ? 1.5 : 1),
                         ),
                         child: Center(
@@ -485,7 +690,8 @@ class _ProductFormSheetState extends State<ProductFormSheet> {
               _label(_variants ? 'Brand / Product Name *' : 'Product Name *'),
               const SizedBox(height: 6),
               _field(_nameCtrl,
-                  hint: _variants ? 'e.g. Clarks Kids' : 'e.g. Basmati Rice 1kg',
+                  hint:
+                      _variants ? 'e.g. Clarks Kids' : 'e.g. Basmati Rice 1kg',
                   focus: _nameFocus,
                   next: _variants ? _articleFocus : _priceFocus,
                   autofocus: !_isEditing),
@@ -525,10 +731,17 @@ class _ProductFormSheetState extends State<ProductFormSheet> {
                         children: [
                           _label('Colour'),
                           const SizedBox(height: 6),
-                          _field(_colorCtrl,
-                              hint: 'e.g. Brown',
-                              focus: _colorFocus,
-                              next: _sizeFocus),
+                          ColourAutocomplete(
+                            controller: _colorCtrl,
+                            focusNode: _colorFocus,
+                            fieldBuilder: (_, pick) {
+                              _colourPick = pick;
+                              return _field(_colorCtrl,
+                                  hint: 'e.g. Brown',
+                                  focus: _colorFocus,
+                                  next: _sizeFocus);
+                            },
+                          ),
                         ]),
                   ),
                   const SizedBox(width: 10),
@@ -560,47 +773,50 @@ class _ProductFormSheetState extends State<ProductFormSheet> {
               // Category
               _label('Category *'),
               const SizedBox(height: 6),
-              Obx(() => Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: ctrl.categories.map((cat) {
-                      final sel = _selectedCategoryId == cat.id;
-                      return GestureDetector(
-                        onTap: () =>
-                            setState(() => _selectedCategoryId = cat.id),
-                        child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 150),
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 12, vertical: 7),
-                          decoration: BoxDecoration(
-                            color: sel
-                                ? AppColors.primary.withOpacity(0.15)
-                                : C.bg,
-                            borderRadius: BorderRadius.circular(8),
-                            border: Border.all(
+              _choiceBox(
+                  _categoryFocus,
+                  Obx(() => Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: ctrl.categories.map((cat) {
+                          final sel = _selectedCategoryId == cat.id;
+                          return GestureDetector(
+                            onTap: () =>
+                                setState(() => _selectedCategoryId = cat.id),
+                            child: AnimatedContainer(
+                              duration: const Duration(milliseconds: 150),
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 12, vertical: 7),
+                              decoration: BoxDecoration(
                                 color: sel
-                                    ? AppColors.primary
-                                    : C.cardBorder,
-                                width: sel ? 1.5 : 1),
-                          ),
-                          child: Row(mainAxisSize: MainAxisSize.min, children: [
-                            Text(cat.emoji,
-                                style: const TextStyle(fontSize: 14)),
-                            const SizedBox(width: 6),
-                            Text(cat.name,
-                                style: TextStyle(
-                                    color: sel
-                                        ? AppColors.primary
-                                        : C.textSub,
-                                    fontSize: 12,
-                                    fontWeight: sel
-                                        ? FontWeight.w600
-                                        : FontWeight.w400)),
-                          ]),
-                        ),
-                      );
-                    }).toList(),
-                  )),
+                                    ? AppColors.primary.withOpacity(0.15)
+                                    : C.bg,
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(
+                                    color:
+                                        sel ? AppColors.primary : C.cardBorder,
+                                    width: sel ? 1.5 : 1),
+                              ),
+                              child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text(cat.emoji,
+                                        style: const TextStyle(fontSize: 14)),
+                                    const SizedBox(width: 6),
+                                    Text(cat.name,
+                                        style: TextStyle(
+                                            color: sel
+                                                ? AppColors.primary
+                                                : C.textSub,
+                                            fontSize: 12,
+                                            fontWeight: sel
+                                                ? FontWeight.w600
+                                                : FontWeight.w400)),
+                                  ]),
+                            ),
+                          );
+                        }).toList(),
+                      ))),
               const SizedBox(height: 14),
 
               // Price + Cost
@@ -700,11 +916,13 @@ class _ProductFormSheetState extends State<ProductFormSheet> {
                       children: [
                         _label('Unit'),
                         const SizedBox(height: 6),
-                        _dropdown(
-                            value: _selectedUnit,
-                            items: _units,
-                            onChanged: (v) =>
-                                setState(() => _selectedUnit = v!)),
+                        _choiceBox(
+                            _unitFocus,
+                            _dropdown(
+                                value: _selectedUnit,
+                                items: _units,
+                                onChanged: (v) =>
+                                    setState(() => _selectedUnit = v!))),
                       ]),
                 ),
               ]),
@@ -730,8 +948,7 @@ class _ProductFormSheetState extends State<ProductFormSheet> {
                         child: Text(
                           'Sold by $_selectedUnit — the POS will ask for the '
                           'quantity or amount (e.g. 2.5 $_selectedUnit, or Rs 200 worth).',
-                          style: TextStyle(
-                              color: C.textSub, fontSize: 11),
+                          style: TextStyle(color: C.textSub, fontSize: 11),
                         ),
                       ),
                     ]),
@@ -766,39 +983,27 @@ class _ProductFormSheetState extends State<ProductFormSheet> {
                           controller: _barcodeCtrl,
                           focusNode: _barcodeFocus,
                           textInputAction: TextInputAction.done,
+                          onEditingComplete: () {},
                           // Enter on the last field saves — but not the Enter
                           // a barcode scanner sends right after a scan.
-                          onSubmitted: (_) {
-                            final t = _lastScanAt;
-                            if (t != null &&
-                                DateTime.now().difference(t) <
-                                    const Duration(milliseconds: 700)) {
-                              return;
-                            }
-                            _save();
-                          },
-                          style: TextStyle(
-                              color: C.text, fontSize: 13),
+                          onSubmitted: (_) => _onEnter(_barcodeFocus),
+                          style: TextStyle(color: C.text, fontSize: 13),
                           decoration: InputDecoration(
                             hintText: 'Scan or type barcode',
-                            hintStyle: TextStyle(
-                                color: C.textMuted, fontSize: 13),
-                            prefixIcon: Icon(
-                                Icons.qr_code_scanner_rounded,
-                                size: 16,
-                                color: C.textSub),
+                            hintStyle:
+                                TextStyle(color: C.textMuted, fontSize: 13),
+                            prefixIcon: Icon(Icons.qr_code_scanner_rounded,
+                                size: 16, color: C.textSub),
                             filled: true,
                             fillColor: C.bg,
                             contentPadding: const EdgeInsets.symmetric(
                                 horizontal: 12, vertical: 10),
                             border: OutlineInputBorder(
                                 borderRadius: BorderRadius.circular(8),
-                                borderSide: BorderSide(
-                                    color: C.cardBorder)),
+                                borderSide: BorderSide(color: C.cardBorder)),
                             enabledBorder: OutlineInputBorder(
                                 borderRadius: BorderRadius.circular(8),
-                                borderSide: BorderSide(
-                                    color: C.cardBorder)),
+                                borderSide: BorderSide(color: C.cardBorder)),
                             focusedBorder: OutlineInputBorder(
                                 borderRadius: BorderRadius.circular(8),
                                 borderSide: const BorderSide(
@@ -820,77 +1025,77 @@ class _ProductFormSheetState extends State<ProductFormSheet> {
 
               // ── EXPIRY DATE (grocery stores only) ────────────────────────
               if (_showExpiry) ...[
-              _label('Expiry Date (optional)'),
-              const SizedBox(height: 6),
-              GestureDetector(
-                onTap: _pickExpiryDate,
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 150),
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                  decoration: BoxDecoration(
-                    color: C.bg,
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(
-                      color: _expiryDate != null
-                          ? _expiryColor(_expiryDate!).withOpacity(0.6)
-                          : C.cardBorder,
-                      width: _expiryDate != null ? 1.5 : 1,
-                    ),
-                  ),
-                  child: Row(children: [
-                    Icon(Icons.calendar_month_rounded,
-                        size: 16,
+                _label('Expiry Date (optional)'),
+                const SizedBox(height: 6),
+                GestureDetector(
+                  onTap: _pickExpiryDate,
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 150),
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 14, vertical: 12),
+                    decoration: BoxDecoration(
+                      color: C.bg,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(
                         color: _expiryDate != null
-                            ? _expiryColor(_expiryDate!)
-                            : C.textSub),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              _expiryDate != null
-                                  ? _fmtDate(_expiryDate!)
-                                  : 'Set expiry date',
-                              style: TextStyle(
-                                color: _expiryDate != null
-                                    ? _expiryColor(_expiryDate!)
-                                    : C.textMuted,
-                                fontSize: 13,
-                                fontWeight: _expiryDate != null
-                                    ? FontWeight.w600
-                                    : FontWeight.w400,
-                              ),
-                            ),
-                            if (_expiryDate != null) ...[
-                              const SizedBox(height: 2),
-                              Text(
-                                _isExpired(_expiryDate!)
-                                    ? '❌ This product has expired'
-                                    : _isExpiringSoon(_expiryDate!)
-                                        ? '⚠️ Expires in ${_expiryDate!.difference(DateTime.now()).inDays} days'
-                                        : '✅ ${_expiryDate!.difference(DateTime.now()).inDays} days remaining',
-                                style: TextStyle(
-                                    color: _expiryColor(_expiryDate!),
-                                    fontSize: 11),
-                              ),
-                            ],
-                          ]),
-                    ),
-                    if (_expiryDate != null)
-                      GestureDetector(
-                        onTap: () => setState(() => _expiryDate = null),
-                        child: Icon(Icons.close_rounded,
-                            size: 16, color: C.textSub),
+                            ? _expiryColor(_expiryDate!).withOpacity(0.6)
+                            : C.cardBorder,
+                        width: _expiryDate != null ? 1.5 : 1,
                       ),
-                    if (_expiryDate == null)
-                      Icon(Icons.chevron_right_rounded,
-                          size: 16, color: C.textSub),
-                  ]),
+                    ),
+                    child: Row(children: [
+                      Icon(Icons.calendar_month_rounded,
+                          size: 16,
+                          color: _expiryDate != null
+                              ? _expiryColor(_expiryDate!)
+                              : C.textSub),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                _expiryDate != null
+                                    ? _fmtDate(_expiryDate!)
+                                    : 'Set expiry date',
+                                style: TextStyle(
+                                  color: _expiryDate != null
+                                      ? _expiryColor(_expiryDate!)
+                                      : C.textMuted,
+                                  fontSize: 13,
+                                  fontWeight: _expiryDate != null
+                                      ? FontWeight.w600
+                                      : FontWeight.w400,
+                                ),
+                              ),
+                              if (_expiryDate != null) ...[
+                                const SizedBox(height: 2),
+                                Text(
+                                  _isExpired(_expiryDate!)
+                                      ? '❌ This product has expired'
+                                      : _isExpiringSoon(_expiryDate!)
+                                          ? '⚠️ Expires in ${_expiryDate!.difference(DateTime.now()).inDays} days'
+                                          : '✅ ${_expiryDate!.difference(DateTime.now()).inDays} days remaining',
+                                  style: TextStyle(
+                                      color: _expiryColor(_expiryDate!),
+                                      fontSize: 11),
+                                ),
+                              ],
+                            ]),
+                      ),
+                      if (_expiryDate != null)
+                        GestureDetector(
+                          onTap: () => setState(() => _expiryDate = null),
+                          child: Icon(Icons.close_rounded,
+                              size: 16, color: C.textSub),
+                        ),
+                      if (_expiryDate == null)
+                        Icon(Icons.chevron_right_rounded,
+                            size: 16, color: C.textSub),
+                    ]),
+                  ),
                 ),
-              ),
-              const SizedBox(height: 14),
+                const SizedBox(height: 14),
               ],
 
               // Active toggle
@@ -905,8 +1110,7 @@ class _ProductFormSheetState extends State<ProductFormSheet> {
                     border: Border.all(color: C.cardBorder),
                   ),
                   child: Row(children: [
-                    Icon(Icons.visibility_rounded,
-                        color: C.textSub, size: 16),
+                    Icon(Icons.visibility_rounded, color: C.textSub, size: 16),
                     const SizedBox(width: 10),
                     Expanded(
                         child: Column(
@@ -918,9 +1122,7 @@ class _ProductFormSheetState extends State<ProductFormSheet> {
                                   fontSize: 13,
                                   fontWeight: FontWeight.w500)),
                           Text("Inactive products won't show in POS",
-                              style: TextStyle(
-                                  color: C.textSub,
-                                  fontSize: 11)),
+                              style: TextStyle(color: C.textSub, fontSize: 11)),
                         ])),
                     Switch(
                       value: _isActive,
@@ -1025,9 +1227,7 @@ class _ProductFormSheetState extends State<ProductFormSheet> {
 
   Widget _label(String t) => Text(t,
       style: TextStyle(
-          color: C.textSub,
-          fontSize: 11,
-          fontWeight: FontWeight.w600));
+          color: C.textSub, fontSize: 11, fontWeight: FontWeight.w600));
 
   Widget _field(
     TextEditingController c, {
@@ -1035,7 +1235,7 @@ class _ProductFormSheetState extends State<ProductFormSheet> {
     bool numeric = false,
     bool isInt = false,
     FocusNode? focus,
-    FocusNode? next, // Enter moves here; null = last field → onDone
+    FocusNode? next, // Enter moves on; null = last field → onDone
     VoidCallback? onDone,
     bool autofocus = false,
   }) =>
@@ -1045,8 +1245,13 @@ class _ProductFormSheetState extends State<ProductFormSheet> {
         autofocus: autofocus,
         textInputAction:
             next != null ? TextInputAction.next : TextInputAction.done,
+        // We move the focus ourselves (the framework's own "next" guessed
+        // wrong and skipped boxes).
+        onEditingComplete: () {},
         onSubmitted: (_) {
-          if (next != null) {
+          if (focus != null && next != null) {
+            _onEnter(focus);
+          } else if (next != null) {
             next.requestFocus();
           } else {
             onDone?.call();
