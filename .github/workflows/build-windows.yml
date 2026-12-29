@@ -58,6 +58,12 @@ jobs:
         run: |
           if [ ! -d windows ]; then flutter create --platforms=windows --project-name posora .; fi
 
+      - name: Posora app icon
+        shell: bash
+        run: |
+          cp installer/app_icon.ico windows/runner/resources/app_icon.ico
+          ls -la windows/runner/resources/
+
       - run: flutter pub get
 
       - name: Build Windows app
