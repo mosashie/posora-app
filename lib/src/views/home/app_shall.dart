@@ -1,3 +1,4 @@
+import 'package:posora/src/views/audit/audit_info_screen.dart';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
@@ -128,6 +129,8 @@ class AppShell extends StatelessWidget {
         return SettingsScreen(); // ← shifted from 8
       case 10:
         return const UserManagementScreen();
+      case 11:
+        return const AuditInfoScreen();
       default:
         return DashboardScreen();
     }

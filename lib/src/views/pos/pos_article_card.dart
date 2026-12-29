@@ -4,9 +4,9 @@
 // with its price (and the price code beside it) and a colour × size grid of
 // how many are LEFT (shelf stock minus what is already in this cart).
 //
-//  • the scanned size is outlined
-//  • a number badge on a cell = how many of it are in the cart
-//  • tap a cell = add that colour/size to the cart (price box takes focus)
+//  • the scanned size is filled blue
+//  • a small blue badge on a size = how many of it are in the cart
+//  • the card is for looking only: tapping it does NOT add to the cart
 
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
@@ -57,9 +57,9 @@ class _ArticleBigCard extends StatelessWidget {
   final bool newest;
   const _ArticleBigCard({super.key, required this.data, required this.newest});
 
-  static const double _nameW = 120;
-  static const double _cellW = 58;
-  static const double _totW = 64;
+  static const double _nameW = 110;
+  static const double _cellW = 54;
+  static const double _totW = 60;
 
   @override
   Widget build(BuildContext context) {
@@ -95,231 +95,170 @@ class _ArticleBigCard extends StatelessWidget {
       final colourKeys = colourNames.keys.toList()..sort();
       final sizes = <String>{for (final v in variants) v.size.trim()}.toList()
         ..sort(compareSizes);
-      final totalLeft = variants.fold<double>(0, (s, v) => s + left(v));
+      final showColour = colourKeys.length > 1 || colourKeys.first.isNotEmpty;
+      final showTotal = sizes.length > 1;
 
-      return Column(
-        children: [
-          Container(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: C.card,
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(
-                  color: AppColors.primary.withOpacity(newest ? 0.7 : 0.25),
-                  width: newest ? 1.8 : 1),
+      final details = [
+        if (p.article.trim().isNotEmpty) 'Article ${p.article.trim()}',
+        if (p.brand.trim().isNotEmpty) p.brand.trim(),
+      ].join('  ·  ');
+      final picked = [p.color.trim(), p.size.trim()]
+          .where((e) => e.isNotEmpty)
+          .join(' / ');
+
+      return Container(
+        padding: const EdgeInsets.all(18),
+        decoration: BoxDecoration(
+          color: C.card,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+              color: newest ? AppColors.primary : C.cardBorder,
+              width: newest ? 1.5 : 1),
+        ),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          // ── name + price ──────────────────────────────────────────────
+          Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Expanded(
+              child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(p.name,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                            color: C.text,
+                            fontSize: 18,
+                            fontWeight: FontWeight.w700)),
+                    if (details.isNotEmpty) ...[
+                      const SizedBox(height: 3),
+                      Text(details,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(color: C.textSub, fontSize: 12.5)),
+                    ],
+                  ]),
             ),
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              // ── header ────────────────────────────────────────────────
-              Row(crossAxisAlignment: CrossAxisAlignment.center, children: [
-                Text(p.emoji, style: const TextStyle(fontSize: 34)),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(p.name,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                                color: C.text,
-                                fontSize: 17,
-                                fontWeight: FontWeight.w800)),
-                        const SizedBox(height: 3),
-                        Text(
-                          [
-                            if (p.article.trim().isNotEmpty)
-                              'Article ${p.article.trim()}',
-                            if (p.brand.trim().isNotEmpty) p.brand.trim(),
-                          ].join('  ·  '),
-                          style: TextStyle(color: C.textSub, fontSize: 12.5),
-                        ),
-                      ]),
-                ),
-                const SizedBox(width: 12),
-                // price + price code beside it
-                Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-                  Text('Rs ${price.toStringAsFixed(0)}',
-                      style: const TextStyle(
-                          color: AppColors.green,
-                          fontSize: 24,
-                          fontWeight: FontWeight.w900)),
-                  if (code.isNotEmpty)
-                    Container(
-                      margin: const EdgeInsets.only(top: 4),
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 10, vertical: 3),
-                      decoration: BoxDecoration(
-                        color: AppColors.orange.withOpacity(0.14),
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Text(code,
-                          style: const TextStyle(
-                              color: AppColors.orange,
-                              fontSize: 17,
-                              fontWeight: FontWeight.w900,
-                              letterSpacing: 1.2)),
-                    ),
-                ]),
-              ]),
-              const SizedBox(height: 12),
-              // ── facts ─────────────────────────────────────────────────
-              Wrap(spacing: 8, runSpacing: 8, children: [
-                if (hasGrid) ...[
-                  _chip('${colourKeys.length} colour${colourKeys.length == 1 ? '' : 's'}'),
-                  _chip('${sizes.length} size${sizes.length == 1 ? '' : 's'}'),
-                ],
-                _chip('${fmtQty(totalLeft)} left in this article',
-                    color: totalLeft <= 0 ? AppColors.red : AppColors.green),
-                if (p.color.trim().isNotEmpty || p.size.trim().isNotEmpty)
-                  _chip(
-                      'Scanned: ${[
-                        p.color.trim(),
-                        p.size.trim()
-                      ].where((e) => e.isNotEmpty).join(' / ')}',
-                      color: AppColors.primary),
-              ]),
-              if (hasGrid) ...[
-                const SizedBox(height: 14),
-                Row(children: [
-                  Text('Left by colour and size',
-                      style: TextStyle(
-                          color: C.text,
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w800)),
-                  const Spacer(),
-                  Text('tap a size to add it',
-                      style: TextStyle(color: C.textMuted, fontSize: 11.5)),
-                ]),
-                const SizedBox(height: 8),
-                SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(children: [
-                          _head('Colour  \\  Size', _nameW, left: true),
-                          for (final s in sizes)
-                            _head(s.isEmpty ? '—' : s, _cellW),
-                          _head('Total', _totW),
-                        ]),
-                        for (final ck in colourKeys)
-                          Container(
-                            decoration: BoxDecoration(
-                                border: Border(
-                                    top: BorderSide(color: C.cardBorder))),
-                            child: Row(children: [
-                              SizedBox(
-                                  width: _nameW,
-                                  child: Text(
-                                      colourNames[ck]!.isEmpty
-                                          ? '—'
-                                          : colourNames[ck]!,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                          color: C.text,
-                                          fontSize: 13.5,
-                                          fontWeight: FontWeight.w800))),
-                              for (final s in sizes)
-                                _cell(
-                                  ctrl,
-                                  p,
-                                  variants
-                                      .where((v) =>
-                                          v.color.trim().toLowerCase() == ck &&
-                                          v.size.trim() == s)
-                                      .toList(),
-                                  left,
-                                  inCart,
-                                ),
-                              SizedBox(
-                                  width: _totW,
-                                  child: Text(
-                                      fmtQty(variants
-                                          .where((v) =>
-                                              v.color.trim().toLowerCase() ==
-                                              ck)
-                                          .fold<double>(
-                                              0, (a, v) => a + left(v))),
-                                      textAlign: TextAlign.center,
-                                      style: TextStyle(
-                                          color: C.text,
-                                          fontSize: 13.5,
-                                          fontWeight: FontWeight.w800))),
-                            ]),
-                          ),
-                        Container(
-                          margin: const EdgeInsets.only(top: 4),
-                          padding: const EdgeInsets.only(top: 6),
-                          decoration: BoxDecoration(
-                              border: Border(
-                                  top: BorderSide(
-                                      color: C.textMuted, width: 1.2))),
-                          child: Row(children: [
-                            SizedBox(
-                                width: _nameW,
-                                child: Text('Total',
-                                    style: TextStyle(
-                                        color: C.textSub,
-                                        fontSize: 12.5,
-                                        fontWeight: FontWeight.w800))),
-                            for (final s in sizes)
-                              SizedBox(
-                                  width: _cellW,
-                                  child: Text(
-                                      fmtQty(variants
-                                          .where((v) => v.size.trim() == s)
-                                          .fold<double>(
-                                              0, (a, v) => a + left(v))),
-                                      textAlign: TextAlign.center,
-                                      style: TextStyle(
-                                          color: C.textSub,
-                                          fontSize: 13,
-                                          fontWeight: FontWeight.w800))),
-                            SizedBox(
-                                width: _totW,
-                                child: Text(fmtQty(totalLeft),
-                                    textAlign: TextAlign.center,
-                                    style: const TextStyle(
-                                        color: AppColors.primary,
-                                        fontSize: 14.5,
-                                        fontWeight: FontWeight.w900))),
-                          ]),
-                        ),
-                      ]),
-                ),
-              ],
+            const SizedBox(width: 12),
+            Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+              Text('Rs ${price.toStringAsFixed(0)}',
+                  style: TextStyle(
+                      color: C.text,
+                      fontSize: 24,
+                      fontWeight: FontWeight.w800)),
+              if (code.isNotEmpty)
+                Text(code,
+                    style: const TextStyle(
+                        color: AppColors.orange,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 1.2)),
             ]),
-          ),
-        ],
+          ]),
+          const SizedBox(height: 10),
+          // ── the scanned one and how many are left of it ───────────────
+          Row(children: [
+            if (picked.isNotEmpty) ...[
+              Flexible(
+                child: Text(picked,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                        color: AppColors.primary,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w700)),
+              ),
+              Text('   ·   ',
+                  style: TextStyle(color: C.textMuted, fontSize: 14)),
+            ],
+            Text('${fmtQty(left(p))} ${p.unit} left',
+                style: TextStyle(
+                    color: _stockColor(left(p), p.lowStockAlert),
+                    fontSize: 14,
+                    fontWeight: FontWeight.w700)),
+          ]),
+          // ── left by colour and size ───────────────────────────────────
+          if (hasGrid) ...[
+            const SizedBox(height: 14),
+            Divider(height: 1, color: C.cardBorder),
+            const SizedBox(height: 12),
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(children: [
+                      if (showColour) _head('', _nameW),
+                      for (final s in sizes)
+                        _head(s.isEmpty ? 'Left' : s, _cellW),
+                      if (showTotal) _head('Total', _totW),
+                    ]),
+                    for (final ck in colourKeys)
+                      Row(children: [
+                        if (showColour)
+                          SizedBox(
+                              width: _nameW,
+                              child: Text(
+                                  colourNames[ck]!.isEmpty
+                                      ? '—'
+                                      : colourNames[ck]!,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                      color: C.text,
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w600))),
+                        for (final s in sizes)
+                          _cell(
+                            p,
+                            variants
+                                .where((v) =>
+                                    v.color.trim().toLowerCase() == ck &&
+                                    v.size.trim() == s)
+                                .toList(),
+                            left,
+                            inCart,
+                          ),
+                        if (showTotal)
+                          SizedBox(
+                              width: _totW,
+                              child: Text(
+                                  fmtQty(variants
+                                      .where((v) =>
+                                          v.color.trim().toLowerCase() == ck)
+                                      .fold<double>(0, (a, v) => a + left(v))),
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                      color: C.textSub,
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w700))),
+                      ]),
+                  ]),
+            ),
+          ],
+        ]),
       );
     });
   }
 
-  Widget _chip(String t, {Color? color}) {
-    final c = color ?? C.textSub;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-      decoration: BoxDecoration(
-          color: c.withOpacity(0.12),
-          borderRadius: BorderRadius.circular(8)),
-      child: Text(t,
-          style:
-              TextStyle(color: c, fontSize: 12, fontWeight: FontWeight.w700)),
-    );
-  }
+  /// Red = finished, orange = low, normal text = fine.
+  static Color _stockColor(double qty, num low) => qty <= 0
+      ? AppColors.red
+      : (qty <= low ? AppColors.orange : C.text);
 
-  Widget _head(String t, double w, {bool left = false}) => SizedBox(
+  Widget _head(String t, double w) => SizedBox(
       width: w,
       child: Padding(
         padding: const EdgeInsets.only(bottom: 6),
         child: Text(t,
-            textAlign: left ? TextAlign.left : TextAlign.center,
+            textAlign: TextAlign.center,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
             style: TextStyle(
-                color: C.textSub, fontSize: 11.5, fontWeight: FontWeight.w800)),
+                color: C.textSub, fontSize: 12, fontWeight: FontWeight.w600)),
       ));
 
+  /// One size: how many are left. Display only, no tap.
   Widget _cell(
-    PosController ctrl,
     ProductModel scanned,
     List<ProductModel> items,
     double Function(ProductModel) left,
@@ -333,48 +272,49 @@ class _ArticleBigCard extends StatelessWidget {
               child: Text('–',
                   style: TextStyle(color: C.textMuted, fontSize: 13))));
     }
-    final first = items.first;
     final qty = items.fold<double>(0, (s, v) => s + left(v));
     final inC = items.fold<double>(0, (s, v) => s + inCart(v));
-    final col = qty <= 0
-        ? AppColors.red
-        : (qty <= first.lowStockAlert ? AppColors.orange : AppColors.green);
     final isScanned = items.any((v) => v.id == scanned.id);
-    return GestureDetector(
-      onTap: qty <= 0
-          ? null
-          : () {
-              final v = items.firstWhere((x) => left(x) > 0, orElse: () => first);
-              if (ctrl.addToCart(v)) ctrl.focusPrice(v.id);
-            },
-      child: Container(
-        width: _cellW - 6,
-        height: 36,
-        margin: const EdgeInsets.fromLTRB(3, 2, 3, 2),
-        decoration: BoxDecoration(
-          color: col.withOpacity(0.13),
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(
-              color: isScanned ? AppColors.primary : Colors.transparent,
-              width: isScanned ? 2.2 : 1),
+    return SizedBox(
+      width: _cellW,
+      height: 40,
+      child: Stack(children: [
+        Container(
+          margin: const EdgeInsets.all(3),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: isScanned ? AppColors.primary : C.bg,
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: Text(fmtQty(qty),
+              style: TextStyle(
+                  color: isScanned
+                      ? Colors.white
+                      : _stockColor(qty, items.first.lowStockAlert),
+                  fontSize: 14,
+                  fontWeight: FontWeight.w700)),
         ),
-        child: Stack(children: [
-          Center(
-              child: Text(fmtQty(qty),
-                  style: TextStyle(
-                      color: col, fontSize: 14, fontWeight: FontWeight.w800))),
-          if (inC > 0)
-            Positioned(
-              top: 1,
-              right: 3,
-              child: Text('🛒${fmtQty(inC)}',
+        if (inC > 0)
+          Positioned(
+            top: 0,
+            right: 0,
+            child: Container(
+              constraints: const BoxConstraints(minWidth: 16),
+              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+              decoration: BoxDecoration(
+                color: AppColors.primary,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: C.card, width: 1.2),
+              ),
+              child: Text(fmtQty(inC),
+                  textAlign: TextAlign.center,
                   style: const TextStyle(
-                      fontSize: 8.5,
-                      color: AppColors.primary,
-                      fontWeight: FontWeight.w900)),
+                      color: Colors.white,
+                      fontSize: 9,
+                      fontWeight: FontWeight.w800)),
             ),
-        ]),
-      ),
+          ),
+      ]),
     );
   }
 }

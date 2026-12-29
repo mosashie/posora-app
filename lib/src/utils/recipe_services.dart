@@ -10,6 +10,7 @@ import 'package:printing/printing.dart';
 import 'package:get/get.dart';
 import 'package:posora/src/controllers/settings_controller.dart';
 import 'package:posora/src/models/app_models.dart';
+import 'package:posora/src/services/receipt_paper_service.dart';
 import 'package:posora/src/services/store_logo_service.dart';
 import 'package:flutter/material.dart' show Color, debugPrint, Icon, Icons;
 
@@ -31,6 +32,92 @@ class ReceiptService {
     } catch (_) {
       _regular = null;
       _bold = null;
+    }
+  }
+
+  /// Page for roll paper, from Settings → Receipt printer. The side margins
+  /// keep the text inside what the printer can really print; the bottom feed
+  /// leaves blank paper before the cutter.
+  PdfPageFormat get _rollFormat {
+    final p = ReceiptPaperService.instance;
+    return PdfPageFormat(p.pageWidthPt, double.infinity,
+        marginLeft: p.sideMargin.value.toDouble(),
+        marginRight: p.sideMargin.value.toDouble(),
+        marginTop: 5,
+        marginBottom: p.bottomFeed.value.toDouble());
+  }
+
+  /// A test strip: a box exactly as wide as the printable area, sample lines
+  /// and the footer. If the box is complete and the last line is whole, the
+  /// settings are right.
+  Future<void> printTestPage() async {
+    try {
+      await _loadFonts();
+      await ReceiptPaperService.instance.load();
+      final ps = ReceiptPaperService.instance;
+      final doc = pw.Document();
+      doc.addPage(pw.Page(
+        pageFormat: _rollFormat,
+        build: (ctx) {
+          pw.TextStyle n(double sz) => _regular != null
+              ? pw.TextStyle(font: _regular, fontSize: sz)
+              : pw.TextStyle(fontSize: sz);
+          pw.TextStyle b(double sz) => _bold != null
+              ? pw.TextStyle(font: _bold, fontSize: sz)
+              : pw.TextStyle(fontSize: sz, fontWeight: pw.FontWeight.bold);
+          return pw.Column(children: [
+            pw.Container(
+              width: double.infinity,
+              padding: const pw.EdgeInsets.all(4),
+              decoration: pw.BoxDecoration(border: pw.Border.all(width: 1)),
+              child: pw.Column(children: [
+                pw.Text('PRINT TEST', style: b(10)),
+                pw.Text(
+                    'Paper ${ps.paperMm.value} mm, side margin ${ps.sideMargin.value} pt',
+                    style: n(7)),
+                pw.SizedBox(height: 4),
+                pw.Row(
+                    mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                    children: [
+                      pw.Text('<-- LEFT', style: n(7)),
+                      pw.Text('RIGHT -->', style: n(7)),
+                    ]),
+                pw.Row(
+                    mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                    children: [
+                      pw.Text('china - Brown - 40', style: n(8)),
+                      pw.Text('Rs 59999', style: b(8)),
+                    ]),
+                pw.Row(
+                    mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                    children: [
+                      pw.Text('TOTAL', style: b(9.5)),
+                      pw.Text('Rs 119998', style: b(9.5)),
+                    ]),
+              ]),
+            ),
+            pw.SizedBox(height: 4),
+            pw.Text('The box must be complete on all 4 sides,',
+                style: n(7), textAlign: pw.TextAlign.center),
+            pw.Text('and the last line below must be whole.',
+                style: n(7), textAlign: pw.TextAlign.center),
+            pw.SizedBox(height: 3),
+            _footer(6),
+          ]);
+        },
+      ));
+      final bytes = await doc.save();
+      final printers = await Printing.listPrinters();
+      if (printers.isEmpty) {
+        _info('🖨️ No Printer Found',
+            'No printer is connected.\nPlease connect a printer and try again.');
+        return;
+      }
+      await Future.delayed(const Duration(milliseconds: 150));
+      await Printing.layoutPdf(
+          onLayout: (_) async => bytes, name: 'Receipt-test');
+    } catch (e) {
+      _err('Print failed', e.toString());
     }
   }
 
@@ -101,8 +188,8 @@ class ReceiptService {
     final doc = pw.Document();
 
     // Roll-paper width, as short as the receipt needs (saves paper).
-    const fmt = PdfPageFormat(226, double.infinity,
-        marginLeft: 7, marginRight: 7, marginTop: 5, marginBottom: 5);
+    await ReceiptPaperService.instance.load();
+    final fmt = _rollFormat;
 
     doc.addPage(pw.Page(
       pageFormat: fmt,
@@ -462,8 +549,8 @@ class ReceiptService {
   }) async {
     final s = _settings;
     final doc = pw.Document();
-    const fmt = PdfPageFormat(226, double.infinity,
-        marginLeft: 7, marginRight: 7, marginTop: 5, marginBottom: 5);
+    await ReceiptPaperService.instance.load();
+    final fmt = _rollFormat;
     doc.addPage(pw.Page(
         pageFormat: fmt,
         build: (pw.Context ctx) {

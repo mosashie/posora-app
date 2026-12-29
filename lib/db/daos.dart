@@ -635,13 +635,123 @@ class SaleDao {
 
   Future<String> nextInvoiceNumber() async {
     final db = await _db;
+    // Highest INV- number, not the last row: the last row can be a return
+    // (RET-INV-1001-2) and would restart the numbering.
     final res = await db.rawQuery(
-        "SELECT invoice_no FROM sales ORDER BY created_at DESC LIMIT 1");
-    if (res.isEmpty) return 'INV-1001';
-    final last = res.first['invoice_no'] as String;
-    final parts = last.split('-');
-    final num = int.tryParse(parts.last) ?? 1000;
-    return 'INV-${num + 1}';
+        "SELECT MAX(CAST(SUBSTR(invoice_no, 5) AS INTEGER)) AS m "
+        "FROM sales WHERE invoice_no LIKE 'INV-%'");
+    final last = (res.first['m'] as num?)?.toInt() ?? 1000;
+    return 'INV-${last + 1}';
+  }
+
+  /// Saves a return made on the POS screen: the negative sale, its items, the
+  /// stock going back and the customer's khata. All in one transaction, so a
+  /// failure saves nothing at all. Returns the invoice number used.
+  ///
+  /// [sale] must have a negative total and [items] negative quantities.
+  /// [billNo] is the original invoice; null when there is no bill.
+  Future<String> completeReturn({
+    required SaleModel sale,
+    required List<SaleItemModel> items,
+    String? billNo,
+  }) async {
+    if (items.isEmpty || sale.total >= 0 || items.any((i) => i.quantity >= 0)) {
+      throw ArgumentError('Not a valid return');
+    }
+    final db = await _db;
+    return db.transaction((txn) async {
+      final now = DateTime.now().toIso8601String();
+
+      final back = <String, double>{};
+      for (final i in items) {
+        back[i.productId] = (back[i.productId] ?? 0) - i.quantity;
+      }
+
+      // Another PC may have returned the same bill a moment ago.
+      if (billNo != null) {
+        final sold = await _qtyMap(
+            txn,
+            'SELECT si.product_id AS pid, SUM(si.quantity) AS qty '
+            'FROM sale_items si JOIN sales s ON s.id = si.sale_id '
+            'WHERE s.invoice_no = ? GROUP BY si.product_id',
+            [billNo]);
+        final done = await _qtyMap(
+            txn,
+            'SELECT si.product_id AS pid, SUM(-si.quantity) AS qty '
+            'FROM sale_items si JOIN sales s ON s.id = si.sale_id '
+            'WHERE si.quantity < 0 AND (s.invoice_no = ? OR s.invoice_no LIKE ?) '
+            'GROUP BY si.product_id',
+            ['RET-$billNo', 'RET-$billNo-%']);
+        for (final e in back.entries) {
+          final left = (sold[e.key] ?? 0) - (done[e.key] ?? 0);
+          if (e.value > left + 0.0001) {
+            throw StateError('Already returned on bill $billNo');
+          }
+        }
+      }
+
+      final String invoiceNo;
+      if (billNo != null) {
+        final first = 'RET-$billNo';
+        final used = await txn.query('sales',
+            columns: ['id'],
+            where: 'invoice_no = ?',
+            whereArgs: [first],
+            limit: 1);
+        invoiceNo = used.isEmpty ? first : await _freshInvoiceNo(txn, first);
+      } else {
+        final r = await txn.rawQuery(
+            "SELECT MAX(CAST(SUBSTR(invoice_no, 9) AS INTEGER)) AS m "
+            "FROM sales WHERE invoice_no LIKE 'RET-POS-%'");
+        invoiceNo = 'RET-POS-${((r.first['m'] as num?)?.toInt() ?? 0) + 1}';
+      }
+
+      await txn.insert('sales', {...sale.toMap(), 'invoice_no': invoiceNo});
+      for (final i in items) {
+        await txn.insert('sale_items', i.toMap());
+      }
+
+      for (final e in back.entries) {
+        final n = await txn.rawUpdate(
+            'UPDATE products SET stock = stock + ?, updated_at = ? WHERE id = ?',
+            [e.value, now, e.key]);
+        if (n == 0) throw StateError('Product no longer exists');
+      }
+
+      final customerId = sale.customerId;
+      final amount = -sale.total;
+      final isKata = sale.paymentMethod == 'Kata';
+      if (customerId != null) {
+        final n = await txn.rawUpdate(
+            'UPDATE customers SET total_spent = total_spent - ?, '
+            'kata_balance = kata_balance - ?, updated_at = ? WHERE id = ?',
+            [amount, isKata ? amount : 0, now, customerId]);
+        if (isKata && n == 0) throw StateError('Customer no longer exists');
+      }
+      if (isKata) {
+        if (customerId == null) throw StateError('Kata return needs a customer');
+        await txn.insert('kata_payments', {
+          'id': 'kr-${sale.id}',
+          'customer_id': customerId,
+          'sale_id': sale.id,
+          'amount': amount,
+          'payment_method': 'Return',
+          'note': 'Return $invoiceNo',
+          'type': 'payment',
+          'created_at': sale.createdAt.toIso8601String(),
+        });
+      }
+      return invoiceNo;
+    });
+  }
+
+  Future<Map<String, double>> _qtyMap(
+      DatabaseExecutor txn, String sql, List<Object?> args) async {
+    final rows = await txn.rawQuery(sql, args);
+    return {
+      for (final r in rows)
+        r['pid'] as String: (r['qty'] as num?)?.toDouble() ?? 0
+    };
   }
 
   Map<String, dynamic> _dateWhere(DateTime? from, DateTime? to) {

@@ -167,7 +167,23 @@ class PosController extends GetxController {
       showReceiptModal.value ||
       showCustomerModal.value ||
       showWeightModal.value ||
-      showHeldModal.value;
+      showHeldModal.value ||
+      showReturnModal.value;
+
+  // ── Return on the POS screen ──────────────────────────────────────────────
+
+  /// On = the cart is a return: sold-out and expired items may be added and
+  /// the sale buttons are off.
+  final returnMode = false.obs;
+  final showReturnModal = false.obs;
+  final returnFocus = FocusNode(debugLabel: 'pos-return');
+
+  /// Bills that contain everything in the cart, newest first.
+  final returnBills = <ReturnBill>[].obs;
+  final returnBill = Rxn<ReturnBill>(); // null = no bill
+  final returnMethod = 'Cash'.obs;
+  final returnLoading = false.obs;
+  final returnSaving = false.obs;
 
   /// Shortcut H
   void shortcutHold() => holdOrder();
@@ -221,7 +237,7 @@ class PosController extends GetxController {
   /// Move to the Cash button (after the price was entered).
   void focusCash() {
     if (cart.isEmpty) return;
-    cashFocus.requestFocus();
+    (returnMode.value ? returnFocus : cashFocus).requestFocus();
   }
 
   Future<void> _loadCardVariants(ArticleCardData d) async {
@@ -265,6 +281,9 @@ class PosController extends GetxController {
     ever(showReceiptModal, (open) {
       if (open != true) Future.microtask(() => posFocus.requestFocus());
     });
+    ever(showReturnModal, (open) {
+      if (open != true) Future.microtask(() => posFocus.requestFocus());
+    });
     ever(showHeldModal, (open) {
       if (open != true) Future.microtask(() => posFocus.requestFocus());
     });
@@ -287,6 +306,7 @@ class PosController extends GetxController {
     _customerTimer?.cancel();
     searchFocus.dispose();
     cashFocus.dispose();
+    returnFocus.dispose();
     posFocus.dispose();
     newCustName.dispose();
     newCustPhone.dispose();
@@ -705,7 +725,7 @@ class PosController extends GetxController {
   /// Returns true when the item went into the cart.
   bool addToCart(ProductModel product, {double qty = 1, bool replace = false}) {
     // ── ADDED: block expired products ─────────────────────────────────────
-    if (product.isExpired) {
+    if (product.isExpired && !returnMode.value) {
       Get.snackbar(
         '❌ Expired Product',
         '${product.name} has expired and cannot be sold',
@@ -720,10 +740,11 @@ class PosController extends GetxController {
     final inCart = replace ? 0.0 : (existing?.quantity ?? 0);
     final available = product.stock - inCart;
 
-    if (product.stock <= 0 || available < qty) {
+    if (!returnMode.value && (product.stock <= 0 || available < qty)) {
       Get.snackbar(
         '⚠️ Not Enough Stock',
-        '${product.name} — only ${product.stockLabel} ${product.unit} available',
+        '${product.name} — only ${product.stockLabel} ${product.unit} available'
+            '${cart.isEmpty ? '. For a return, press Return first' : ''}',
         backgroundColor: const Color(0xFF2A1A1A),
         colorText: const Color(0xFFFF4D6A),
         duration: const Duration(seconds: 2),
@@ -760,7 +781,7 @@ class PosController extends GetxController {
       removeFromCart(productId);
       return;
     }
-    if (qty > item.product.stock) {
+    if (!returnMode.value && qty > item.product.stock) {
       Get.snackbar(
         '⚠️ Max Stock',
         '${item.product.name} — only ${item.product.stockLabel} ${item.product.unit} available',
@@ -781,7 +802,7 @@ class PosController extends GetxController {
     final item = cart.firstWhereOrNull((i) => i.product.id == productId);
     if (item == null) return;
     final next = item.quantity + _step(item.product);
-    if (next > item.product.stock) {
+    if (!returnMode.value && next > item.product.stock) {
       Get.snackbar(
         '⚠️ Max Stock',
         '${item.product.name} — only ${item.product.stockLabel} ${item.product.unit} available',
@@ -817,6 +838,7 @@ class PosController extends GetxController {
   }
 
   void clearCart() {
+    returnMode.value = false;
     cart.clear();
     scanned.clear();
     articleCards.clear();
@@ -831,7 +853,7 @@ class PosController extends GetxController {
   // ── Hold ──────────────────────────────────────────────────────────────────
 
   void holdOrder() {
-    if (cart.isEmpty) return;
+    if (cart.isEmpty || returnMode.value) return;
     heldOrders.add(List.from(cart));
     clearCart();
     Get.snackbar('Order Held', 'Sale #${heldOrders.length} saved',
@@ -842,6 +864,7 @@ class PosController extends GetxController {
 
   void recallHeld(int index) {
     if (index < 0 || index >= heldOrders.length) return;
+    if (returnMode.value) clearCart(); // a return is never held
     if (cart.isNotEmpty) holdOrder();
     if (index >= heldOrders.length) index = heldOrders.length - 1;
     cart.assignAll(heldOrders[index]);
@@ -857,7 +880,7 @@ class PosController extends GetxController {
   // ── Checkout entry ────────────────────────────────────────────────────────
 
   void startCashCheckout() {
-    if (cart.isEmpty) return;
+    if (cart.isEmpty || returnMode.value) return;
     checkoutType.value = CheckoutType.cash;
     cashReceived.value = total; // the amount box starts with the bill, selected
     kataAmount.value = 0;
@@ -865,7 +888,7 @@ class PosController extends GetxController {
   }
 
   void startOnlineCheckout() {
-    if (cart.isEmpty) return;
+    if (cart.isEmpty || returnMode.value) return;
     checkoutType.value = CheckoutType.online;
     cashReceived.value = total;
     kataAmount.value = 0;
@@ -873,7 +896,7 @@ class PosController extends GetxController {
   }
 
   void startKataCheckout() {
-    if (cart.isEmpty) return;
+    if (cart.isEmpty || returnMode.value) return;
     if (selectedCustomer.value == null) {
       Get.snackbar(
         '⚠️ Select Customer',
@@ -922,7 +945,7 @@ class PosController extends GetxController {
   // ── Complete sale ─────────────────────────────────────────────────────────
 
   Future<void> completeSale() async {
-    if (_completing || cart.isEmpty) return; // double Enter must not sell twice
+    if (_completing || cart.isEmpty || returnMode.value) return; // double Enter must not sell twice
     final type = checkoutType.value;
     if (type == CheckoutType.kata && selectedCustomer.value == null) {
       showPaymentModal.value = false;
@@ -1033,6 +1056,174 @@ class PosController extends GetxController {
     }
   }
 
+  // ── Return ────────────────────────────────────────────────────────────────
+
+  bool _returnAllowed() =>
+      !Get.isRegistered<AuthController>() ||
+      AuthController.to.guard(Perm.salesReturn, action: 'process returns');
+
+  /// Return button. Empty cart → return mode (then scan the items).
+  /// Items in the cart → the confirm box.
+  Future<void> startReturn() async {
+    if (returnSaving.value || anyModalOpen) return;
+    if (cart.isEmpty) {
+      if (returnMode.value) {
+        clearCart();
+      } else if (_returnAllowed()) {
+        returnMode.value = true;
+      }
+      return;
+    }
+    // Leaving the price box saves the price typed in it.
+    posFocus.requestFocus();
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+    if (cart.isEmpty || anyModalOpen || !_returnAllowed()) return;
+    if (total <= 0) {
+      Get.snackbar('⚠️ Enter Price', 'Enter the price to give back first',
+          backgroundColor: const Color(0xFF2A1E00),
+          colorText: const Color(0xFFFFB020),
+          duration: const Duration(seconds: 2));
+      return;
+    }
+    returnBills.clear();
+    selectReturnBill(null);
+    returnLoading.value = true;
+    showReturnModal.value = true;
+    try {
+      final bills = await _findReturnBills();
+      if (!showReturnModal.value) return;
+      returnBills.assignAll(bills);
+      if (bills.isNotEmpty) selectReturnBill(bills.first);
+    } catch (e) {
+      debugPrint('return bills: $e');
+    } finally {
+      returnLoading.value = false;
+    }
+  }
+
+  Future<List<ReturnBill>> _findReturnBills() async {
+    final want = {for (final c in cart) c.product.id: c.quantity};
+    final sales = await _db.getSalesWithProduct(want.keys.first, limit: 40);
+    final out = <ReturnBill>[];
+    for (final sale in sales) {
+      if (sale.total <= 0) continue; // a return itself
+      final items = <String, List<SaleItemModel>>{};
+      for (final i in await _db.getSaleItems(sale.id)) {
+        items.putIfAbsent(i.productId, () => []).add(i);
+      }
+      if (!want.keys.every(items.containsKey)) continue;
+      final done = await _db.getReturnedQty(sale.invoiceNo);
+      final enough = want.entries.every((e) {
+        final sold = items[e.key]!.fold<double>(0, (s, i) => s + i.quantity);
+        return sold - (done[e.key] ?? 0) + 0.0001 >= e.value;
+      });
+      if (!enough) continue;
+      out.add(ReturnBill(sale, items));
+      if (out.length == 8) break;
+    }
+    final cust = selectedCustomer.value?.id;
+    if (cust != null && cust != _walkInId) {
+      final mine = out.where((b) => b.sale.customerId == cust).toList();
+      return [...mine, ...out.where((b) => !mine.contains(b))];
+    }
+    return out;
+  }
+
+  void selectReturnBill(ReturnBill? b) {
+    returnBill.value = b;
+    final m = b?.sale.paymentMethod ?? 'Cash';
+    returnMethod.value = (m == 'Kata' || m == 'Split')
+        ? (returnCustomerId != null ? 'Kata' : 'Cash')
+        : (m == 'Online' ? 'Online' : 'Cash');
+  }
+
+  /// Whose khata / total the return belongs to. Null = walk-in.
+  String? get returnCustomerId {
+    final b = returnBill.value;
+    final id = b != null ? b.sale.customerId : selectedCustomer.value?.id;
+    return id == _walkInId ? null : id;
+  }
+
+  String get returnCustomerName =>
+      customers.firstWhereOrNull((c) => c.id == returnCustomerId)?.name ?? '';
+
+  /// What was really paid on the chosen bill for the items in the cart.
+  double? get returnPaid {
+    final b = returnBill.value;
+    if (b == null) return null;
+    return cart.fold<double>(
+        0, (s, c) => s + b.paidEach(c.product.id) * c.quantity);
+  }
+
+  Future<void> confirmReturn() async {
+    if (returnSaving.value || returnLoading.value || cart.isEmpty) return;
+    if (returnMethod.value == 'Kata' && returnCustomerId == null) return;
+    returnSaving.value = true;
+    try {
+      final bill = returnBill.value;
+      final id = newId();
+      final amount = total;
+      final auth =
+          Get.isRegistered<AuthController>() ? AuthController.to : null;
+      final sale = SaleModel(
+        id: id,
+        invoiceNo: '', // chosen by the database
+        customerId: returnCustomerId,
+        subtotal: -subtotal,
+        discountPct: discountPctEffective,
+        discountAmount: -discountAmount,
+        taxPct: taxEnabled.value ? taxRate.value : 0,
+        taxAmount: -taxAmount,
+        total: -amount,
+        cashReceived: 0,
+        change: 0,
+        paymentMethod: returnMethod.value,
+        note: bill != null
+            ? 'Return from ${bill.sale.invoiceNo}'
+            : 'Return from POS (no bill)',
+        createdAt: DateTime.now(),
+        userId: auth?.userId ?? '',
+        userName: auth?.userName ?? '',
+      );
+      final items = [
+        for (final c in cart)
+          SaleItemModel(
+            id: newId(),
+            saleId: id,
+            productId: c.product.id,
+            productName: c.product.name,
+            unitPrice: c.effectivePrice,
+            quantity: -c.quantity,
+            discountPct: c.discount,
+            subtotal: -c.subtotal,
+            costPrice: bill?.costEach(c.product.id) ?? c.product.costPrice,
+          )
+      ];
+      final no = await _db.completeReturn(
+          sale: sale, items: items, billNo: bill?.sale.invoiceNo);
+      showReturnModal.value = false;
+      clearCart();
+      _scheduleRefresh();
+      Get.snackbar('↩ Return Done',
+          '$no — Rs ${amount.toStringAsFixed(0)} back, stock added',
+          backgroundColor: const Color(0xFF0D2E1F),
+          colorText: const Color(0xFF00C896),
+          duration: const Duration(seconds: 3));
+    } catch (e) {
+      debugPrint('return failed: $e');
+      Get.snackbar(
+          '❌ Return not saved',
+          e is StateError
+              ? '${e.message}. Nothing was changed'
+              : 'Nothing was changed. Please try again',
+          backgroundColor: const Color(0xFF2A1A1A),
+          colorText: const Color(0xFFFF4D6A),
+          duration: const Duration(seconds: 4));
+    } finally {
+      returnSaving.value = false;
+    }
+  }
+
   // ── Scanner ───────────────────────────────────────────────────────────────
 
   void onScanResult(String barcode) {
@@ -1119,5 +1310,30 @@ class PosController extends GetxController {
   void toggleTax() {
     taxEnabled.value = !taxEnabled.value;
     if (taxEnabled.value && taxRate.value == 0) taxRate.value = 17.0;
+  }
+}
+
+/// An earlier bill that a POS return can be taken from.
+class ReturnBill {
+  ReturnBill(this.sale, this.items);
+  final SaleModel sale;
+  final Map<String, List<SaleItemModel>> items;
+
+  double _avg(String productId, double Function(SaleItemModel) value) {
+    final lines = items[productId] ?? const <SaleItemModel>[];
+    final qty = lines.fold<double>(0, (s, i) => s + i.quantity);
+    if (qty <= 0) return 0;
+    return lines.fold<double>(0, (s, i) => s + value(i)) / qty;
+  }
+
+  /// Paid for one piece, after the bill's discount and tax.
+  double paidEach(String productId) => sale.subtotal <= 0
+      ? 0
+      : _avg(productId, (i) => i.subtotal) * sale.total / sale.subtotal;
+
+  /// Cost of one piece when it was sold; null if the bill has none.
+  double? costEach(String productId) {
+    final c = _avg(productId, (i) => i.costPrice * i.quantity);
+    return c > 0 ? c : null;
   }
 }

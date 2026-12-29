@@ -96,6 +96,7 @@ class AppSidebar extends StatelessWidget {
                           nav(6, Icons.bar_chart_rounded, 'Reports'),
                           nav(7, Icons.money_off_rounded, 'Expenses'),
                           nav(8, Icons.local_shipping_rounded, 'Suppliers'),
+                          nav(11, Icons.fact_check_rounded, 'Audit'),
                           const Spacer(),
                           Divider(color: C.cardBorder, height: 1),
                           const SizedBox(height: 4),

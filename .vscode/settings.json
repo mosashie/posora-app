@@ -1,0 +1,8 @@
+{
+    "terminal.integrated.env.osx": {
+      "CLAUDE_CONFIG_DIR": "/Users/EAPPLE/.claude-posora"
+    },
+    "claudeCode.environmentVariables": [
+      { "name": "CLAUDE_CONFIG_DIR", "value": "/Users/EAPPLE/.claude-posora" }
+    ]
+  }

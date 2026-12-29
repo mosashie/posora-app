@@ -195,6 +195,20 @@ class DatabaseService {
     return saved;
   }
 
+  /// Return made on the POS screen. All or nothing (see SaleDao).
+  Future<String> completeReturn({
+    required SaleModel sale,
+    required List<SaleItemModel> items,
+    String? billNo,
+  }) async {
+    final saved =
+        await _saleDao.completeReturn(sale: sale, items: items, billNo: billNo);
+    for (final t in ['products', 'sales', 'customers', 'kata_payments']) {
+      DatabaseHelper.instance.notifyChange(t);
+    }
+    return saved;
+  }
+
   Future<String> nextInvoiceNumber() => _saleDao.nextInvoiceNumber();
   Future<List<SaleModel>> getSales({int limit = 50}) =>
       _saleDao.getAll(limit: limit);

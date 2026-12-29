@@ -1,3 +1,4 @@
+import 'package:posora/src/services/receipt_paper_service.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:posora/db/database_services.dart';
@@ -148,6 +149,7 @@ class SettingsController extends GetxController {
     PriceCodeService.instance.load();
     ColourCodeService.instance.load();
     TouchModeService.instance.load();
+    ReceiptPaperService.instance.load();
     ShortcutService.instance.load();
     LabelService.instance.loadDesign();
     BackupService.instance.startAuto();

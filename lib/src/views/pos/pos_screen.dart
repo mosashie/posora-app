@@ -419,8 +419,8 @@ class _ProductCardState extends State<_ProductCard>
 
           // ── CHANGE 1: also block if expired ──────────────────────────────
           final isExpired = widget.product.isExpired;
-          final isOut =
-              widget.product.stock <= 0 || remaining <= 0 || isExpired;
+          final isOut = !ctrl.returnMode.value &&
+              (widget.product.stock <= 0 || remaining <= 0 || isExpired);
           // Read here (inside Obx) so the card follows the Settings key.
           final code =
               PriceCodeService.instance.encode(widget.product.costPrice);
@@ -601,6 +601,7 @@ class _CartPanel extends StatelessWidget {
         border: Border(left: BorderSide(color: C.cardBorder)),
       ),
       child: Column(children: [
+        const _ReturnBanner(),
         _CartHeader(),
         _CustomerSelector(),
         Divider(color: C.cardBorder, height: 1),
@@ -780,12 +781,18 @@ class _CartItemsState extends State<_CartItems> {
       if (ctrl.cart.isEmpty) {
         return Center(
             child: Column(mainAxisSize: MainAxisSize.min, children: [
-          const Text('🛒', style: TextStyle(fontSize: 36)),
+          Text(ctrl.returnMode.value ? '↩' : '🛒',
+              style: TextStyle(
+                  color: ctrl.returnMode.value ? AppColors.red : null,
+                  fontSize: 36)),
           const SizedBox(height: 10),
-          Text('Cart is empty',
+          Text(ctrl.returnMode.value ? 'Return' : 'Cart is empty',
               style: TextStyle(color: C.textSub, fontSize: 13)),
           const SizedBox(height: 4),
-          Text('Scan a product to start a sale',
+          Text(
+              ctrl.returnMode.value
+                  ? 'Scan the product the customer brought back'
+                  : 'Scan a product to start a sale',
               style: TextStyle(color: C.textMuted, fontSize: 11)),
         ]));
       }
@@ -1236,7 +1243,7 @@ class _CheckoutButtons extends StatelessWidget {
   Widget build(BuildContext context) {
     final ctrl = Get.find<PosController>();
     return Obx(() {
-      final isEmpty = ctrl.cart.isEmpty;
+      final canSell = ctrl.cart.isNotEmpty && !ctrl.returnMode.value;
       return Container(
         padding: const EdgeInsets.fromLTRB(12, 6, 12, 14),
         child: Column(children: [
@@ -1263,7 +1270,7 @@ class _CheckoutButtons extends StatelessWidget {
                       label: 'Cash',
                       icon: '💵',
                       color: AppColors.green,
-                      enabled: !isEmpty,
+                      enabled: canSell,
                       onTap: ctrl.startCashCheckout)),
               const SizedBox(width: 6),
               Expanded(
@@ -1271,7 +1278,7 @@ class _CheckoutButtons extends StatelessWidget {
                       label: 'Online',
                       icon: '📱',
                       color: AppColors.primary,
-                      enabled: !isEmpty,
+                      enabled: canSell,
                       onTap: ctrl.startOnlineCheckout)),
               const SizedBox(width: 6),
               Expanded(
@@ -1279,8 +1286,17 @@ class _CheckoutButtons extends StatelessWidget {
                       label: 'Kata',
                       icon: '📒',
                       color: AppColors.orange,
-                      enabled: !isEmpty,
+                      enabled: canSell,
                       onTap: ctrl.startKataCheckout)),
+              const SizedBox(width: 6),
+              Expanded(
+                  child: _CheckoutBtn(
+                      focusNode: ctrl.returnFocus,
+                      label: 'Return',
+                      icon: '↩️',
+                      color: AppColors.red,
+                      enabled: true,
+                      onTap: ctrl.startReturn)),
             ])),
           ]),
           const SizedBox(height: 6),
@@ -1418,10 +1434,19 @@ class _ModalLayer extends StatelessWidget {
       final receipt = ctrl.showReceiptModal.value;
       final weight = ctrl.showWeightModal.value; // ← NEW
       final held = ctrl.showHeldModal.value;
-      if (!pay && !numpad && !customer && !receipt && !weight && !held)
+      final ret = ctrl.showReturnModal.value;
+      if (!pay &&
+          !numpad &&
+          !customer &&
+          !receipt &&
+          !weight &&
+          !held &&
+          !ret)
         return const SizedBox.shrink();
       Widget modal;
-      if (held)
+      if (ret)
+        modal = const _ReturnModal();
+      else if (held)
         modal = _HeldModal();
       else if (weight)
         modal = _WeightModal(); // ← NEW (checked first)
@@ -1435,7 +1460,9 @@ class _ModalLayer extends StatelessWidget {
         modal = _CustomerModal();
       return GestureDetector(
         onTap: () {
-          if (!receipt) {
+          if (ret) {
+            if (!ctrl.returnSaving.value) ctrl.showReturnModal.value = false;
+          } else if (!receipt) {
             ctrl.showPaymentModal.value = false;
             ctrl.showNumpad.value = false;
             ctrl.showCustomerModal.value = false;
@@ -1449,6 +1476,276 @@ class _ModalLayer extends StatelessWidget {
         ),
       );
     });
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  Return — banner over the cart and the confirm box
+// ═══════════════════════════════════════════════════════════════════════════════
+
+class _ReturnBanner extends StatelessWidget {
+  const _ReturnBanner();
+
+  @override
+  Widget build(BuildContext context) {
+    final ctrl = Get.find<PosController>();
+    return Obx(() {
+      if (!ctrl.returnMode.value) return const SizedBox.shrink();
+      return Container(
+        width: double.infinity,
+        color: AppColors.red,
+        padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
+        child: Row(children: [
+          const Icon(Icons.keyboard_return_rounded,
+              color: Colors.white, size: 18),
+          const SizedBox(width: 8),
+          const Expanded(
+            child: Text('RETURN',
+                style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w800)),
+          ),
+          TextButton(
+            onPressed: () {
+              ctrl.clearCart();
+              ctrl.posFocus.requestFocus();
+            },
+            style: TextButton.styleFrom(foregroundColor: Colors.white),
+            child: const Text('Cancel'),
+          ),
+        ]),
+      );
+    });
+  }
+}
+
+class _ReturnModal extends StatefulWidget {
+  const _ReturnModal();
+
+  @override
+  State<_ReturnModal> createState() => _ReturnModalState();
+}
+
+class _ReturnModalState extends State<_ReturnModal> {
+  final ctrl = Get.find<PosController>();
+  DateTime _lastKey = DateTime(2000);
+
+  void _close() {
+    if (!ctrl.returnSaving.value) ctrl.showReturnModal.value = false;
+  }
+
+  bool _onKey(KeyEvent e) {
+    final now = DateTime.now();
+    final gap = now.difference(_lastKey).inMilliseconds;
+    _lastKey = now;
+    if (_isEnter(e)) {
+      // A scanner types fast and ends with Enter: that must not confirm.
+      if (gap > 100) ctrl.confirmReturn();
+      return true;
+    }
+    if (e.logicalKey == LogicalKeyboardKey.escape) {
+      _close();
+      return true;
+    }
+    return false;
+  }
+
+  String _date(DateTime d) =>
+      '${d.day.toString().padLeft(2, '0')}/${d.month.toString().padLeft(2, '0')}/${d.year}';
+
+  @override
+  Widget build(BuildContext context) {
+    return _KeyModal(
+      onKey: _onKey,
+      child: Dialog(
+        backgroundColor: Colors.transparent,
+        child: Container(
+          width: 420,
+          decoration: BoxDecoration(
+              color: C.card,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: C.cardBorder)),
+          child: Obx(() {
+            final loading = ctrl.returnLoading.value;
+            final saving = ctrl.returnSaving.value;
+            final bills = ctrl.returnBills.toList();
+            final bill = ctrl.returnBill.value;
+            final method = ctrl.returnMethod.value;
+            final total = ctrl.total;
+            final paid = ctrl.returnPaid;
+            final can = !loading && !saving;
+            return Column(mainAxisSize: MainAxisSize.min, children: [
+              _modalHeader(icon: '↩️', title: 'Return', onClose: _close),
+              Flexible(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.all(20),
+                  child: Column(children: [
+                    for (final i in ctrl.cart)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 4),
+                        child: Row(children: [
+                          Expanded(
+                            child: Text(
+                                '${i.product.name}  × ${i.qtyWithUnit}',
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(color: C.text, fontSize: 13)),
+                          ),
+                          const SizedBox(width: 8),
+                          Text('Rs ${i.subtotal.toStringAsFixed(0)}',
+                              style: TextStyle(
+                                  color: C.text,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600)),
+                        ]),
+                      ),
+                    const SizedBox(height: 14),
+                    _sectionLabel('Which bill?'),
+                    const SizedBox(height: 6),
+                    if (loading)
+                      const Padding(
+                        padding: EdgeInsets.all(12),
+                        child: SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2)),
+                      )
+                    else
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxHeight: 170),
+                        child: ListView(shrinkWrap: true, children: [
+                          for (final b in bills) _billTile(b, bill == b),
+                          _billTile(null, bill == null),
+                        ]),
+                      ),
+                    const SizedBox(height: 12),
+                    _sectionLabel('Give money back by'),
+                    const SizedBox(height: 6),
+                    Row(children: [
+                      _methodChip('Cash', AppColors.green, method),
+                      const SizedBox(width: 6),
+                      _methodChip('Online', AppColors.primary, method),
+                      if (ctrl.returnCustomerId != null) ...[
+                        const SizedBox(width: 6),
+                        _methodChip('Kata', AppColors.orange, method),
+                      ],
+                    ]),
+                    if (method == 'Kata')
+                      Padding(
+                        padding: const EdgeInsets.only(top: 6),
+                        child: Text(
+                            'Taken off the kata of ${ctrl.returnCustomerName}. No cash given.',
+                            style: TextStyle(color: C.textSub, fontSize: 12)),
+                      ),
+                    const SizedBox(height: 14),
+                    if (paid != null)
+                      _amountRow('Paid on this bill',
+                          'Rs ${paid.toStringAsFixed(0)}', C.textSub),
+                    _amountRow('Give back', 'Rs ${total.toStringAsFixed(0)}',
+                        AppColors.red,
+                        big: true),
+                    if (paid != null && total > paid + 1)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 6),
+                        child: Text(
+                            'Rs ${(total - paid).toStringAsFixed(0)} more than the customer paid. Check the price.',
+                            style: const TextStyle(
+                                color: AppColors.orange,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600)),
+                      ),
+                    const SizedBox(height: 16),
+                    GestureDetector(
+                      onTap: can ? ctrl.confirmReturn : null,
+                      child: Container(
+                        width: double.infinity,
+                        alignment: Alignment.center,
+                        padding: const EdgeInsets.symmetric(vertical: 14),
+                        decoration: BoxDecoration(
+                            color: can ? AppColors.red : C.cardBorder,
+                            borderRadius: BorderRadius.circular(10)),
+                        child: Text(saving ? 'Saving…' : 'Return  (Enter)',
+                            style: TextStyle(
+                                color: can ? Colors.white : C.textMuted,
+                                fontSize: 15,
+                                fontWeight: FontWeight.w700)),
+                      ),
+                    ),
+                  ]),
+                ),
+              ),
+            ]);
+          }),
+        ),
+      ),
+    );
+  }
+
+  Widget _billTile(ReturnBill? b, bool on) {
+    final who = b == null
+        ? ''
+        : ctrl.customers
+                .firstWhereOrNull((c) => c.id == b.sale.customerId)
+                ?.name ??
+            '';
+    return GestureDetector(
+      onTap: ctrl.returnSaving.value ? null : () => ctrl.selectReturnBill(b),
+      child: Container(
+        margin: const EdgeInsets.only(bottom: 6),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+        decoration: BoxDecoration(
+            color: on ? AppColors.primary.withOpacity(0.12) : C.bg,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: on ? AppColors.primary : C.cardBorder)),
+        child: Row(children: [
+          Icon(
+              on
+                  ? Icons.radio_button_checked_rounded
+                  : Icons.radio_button_off_rounded,
+              size: 16,
+              color: on ? AppColors.primary : C.textMuted),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+                b == null
+                    ? 'No bill'
+                    : [b.sale.invoiceNo, if (who.isNotEmpty) who].join('  ·  '),
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                    color: C.text, fontSize: 13, fontWeight: FontWeight.w600)),
+          ),
+          if (b != null)
+            Text(_date(b.sale.createdAt),
+                style: TextStyle(color: C.textSub, fontSize: 12)),
+        ]),
+      ),
+    );
+  }
+
+  Widget _methodChip(String label, Color color, String current) {
+    final on = label == current;
+    return Expanded(
+      child: GestureDetector(
+        onTap: ctrl.returnSaving.value
+            ? null
+            : () => ctrl.returnMethod.value = label,
+        child: Container(
+          alignment: Alignment.center,
+          padding: const EdgeInsets.symmetric(vertical: 10),
+          decoration: BoxDecoration(
+              color: on ? color.withOpacity(0.18) : C.bg,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(
+                  color: on ? color : C.cardBorder, width: on ? 1.5 : 1)),
+          child: Text(label,
+              style: TextStyle(
+                  color: on ? color : C.textSub,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700)),
+        ),
+      ),
+    );
   }
 }
 
@@ -1627,7 +1924,7 @@ class _WeightModal extends StatelessWidget {
       final byAmount = ctrl.weightByAmount.value;
       final qty = ctrl.weightPreviewQty;
       final amount = ctrl.weightPreviewAmount;
-      final overStock = qty > p.stock;
+      final overStock = qty > p.stock && !ctrl.returnMode.value;
       final canAdd = qty > 0 && !overStock;
 
       return Dialog(

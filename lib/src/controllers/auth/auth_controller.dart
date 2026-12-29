@@ -84,6 +84,8 @@ class AuthController extends GetxController {
     8: Perm.suppliersView,
     9: Perm.settingsView,
     10: Perm.usersManage,
+    // Audit & Advisory: Super Admin (owner) only — same rule as Users.
+    11: Perm.usersManage,
   };
 
   bool canOpenNav(int index) {

@@ -1,3 +1,4 @@
+import 'package:posora/src/views/settings/receipt_paper_section.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:get/get.dart';
@@ -565,6 +566,7 @@ class _PosSection extends StatelessWidget {
             ],
           ])),
       const PosShortcutsSection(),
+      const ReceiptPaperSection(),
     ]);
   }
 }
