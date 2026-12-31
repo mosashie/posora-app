@@ -37,6 +37,7 @@ class _BarcodeSettingsSectionState extends State<BarcodeSettingsSection> {
   late LabelLayout _layout = labels.defaultLayout;
   late bool _showPrice = labels.defaultShowPrice;
   late bool _showStore = labels.defaultShowStore;
+  late int _dpi = labels.printerDpi;
 
   final _newName = TextEditingController();
   final _newCode = TextEditingController();
@@ -190,6 +191,37 @@ class _BarcodeSettingsSectionState extends State<BarcodeSettingsSection> {
                 labels.saveDefaults(showStore: v);
               }),
         ]),
+      ])),
+      const SizedBox(height: 14),
+
+      // ── Label printer (scanning) ─────────────────────────────────────
+      _card(Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        _title('Label printer',
+            'The barcode bars are drawn to match the printer so the scanner can read them. Most label printers are 203 dpi - leave it, and change to 300 only if the printer says 300 dpi.'),
+        Wrap(spacing: 8, runSpacing: 8, children: [
+          _chip('203 dpi (most printers)', _dpi == 203, () {
+            setState(() => _dpi = 203);
+            labels.saveDefaults(dpi: 203);
+          }),
+          _chip('300 dpi', _dpi == 300, () {
+            setState(() => _dpi = 300);
+            labels.saveDefaults(dpi: 300);
+          }),
+        ]),
+        const SizedBox(height: 10),
+        Text(
+            'In the print window choose the real label size (for example 50 x 30 mm) and "Actual size" / 100% - never "Fit to page". '
+            'If the print is light, raise the printer darkness and lower its speed in the printer settings.',
+            style: TextStyle(color: C.textMuted, fontSize: 11.5)),
+        const SizedBox(height: 10),
+        ElevatedButton.icon(
+          onPressed: labels.printTestLabel,
+          icon: const Icon(Icons.print_rounded, size: 16),
+          label: const Text('Print test label (2 labels)'),
+          style: ElevatedButton.styleFrom(
+              backgroundColor: AppColors.primary,
+              foregroundColor: Colors.white),
+        ),
       ])),
       const SizedBox(height: 14),
 

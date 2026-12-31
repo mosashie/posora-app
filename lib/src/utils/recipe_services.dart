@@ -11,6 +11,7 @@ import 'package:get/get.dart';
 import 'package:posora/src/controllers/settings_controller.dart';
 import 'package:posora/src/models/app_models.dart';
 import 'package:posora/src/services/receipt_paper_service.dart';
+import 'package:posora/src/services/shop_contact_service.dart';
 import 'package:posora/src/services/store_logo_service.dart';
 import 'package:flutter/material.dart' show Color, debugPrint, Icon, Icons;
 
@@ -201,8 +202,8 @@ class ReceiptService {
             ? pw.TextStyle(font: _bold, fontSize: size)
             : pw.TextStyle(fontSize: size, fontWeight: pw.FontWeight.bold);
 
-        // Header: logo, store name, address. The shop number is printed
-        // ONCE, at the bottom ("Contact:").
+        // Header: logo, store name, address and the shop's numbers (1 or 2).
+        // The bottom carries one number only: the software line.
 
         return pw.Column(
             crossAxisAlignment: pw.CrossAxisAlignment.center,
@@ -213,6 +214,7 @@ class ReceiptService {
               if (s.address.isNotEmpty)
                 pw.Text('Address: ${s.address}',
                     style: n(6.5), textAlign: pw.TextAlign.center),
+              _topPhones(s, n(7)),
               pw.SizedBox(height: 2),
               pw.Divider(thickness: 0.5, height: 3),
               pw.Row(
@@ -300,10 +302,7 @@ class ReceiptService {
               pw.Text('Thank You for Shopping!',
                   style: b(8), textAlign: pw.TextAlign.center),
               pw.Text('Please visit us again.',
-                  style: n(7), textAlign: pw.TextAlign.center),
-              if (s.phone.isNotEmpty)
-                pw.Text('Contact: ${s.phone}',
-                    style: n(7), textAlign: pw.TextAlign.center),
+                  style: n(6), textAlign: pw.TextAlign.center),
               pw.SizedBox(height: 2),
               pw.Text('*** ${sale.invoiceNo} ***',
                   style: n(7), textAlign: pw.TextAlign.center),
@@ -330,18 +329,33 @@ class ReceiptService {
   }
 
   /// Bottom of EVERY printed document (receipts and statements).
-  static const String _footerLine1 =
-      'Software provided by Mellitron Tech 03442324952';
-  static const String _footerLine2 = 'www.mellitrontech.com';
+  static const String _footerLine1 = 'Software provided by Mellitron Tech';
+  static const String _footerLine2 = '03442324952';
+  static const String _footerLine3 = 'www.mellitrontech.com';
 
   pw.Widget _footer(double size) {
+    // Three short lines (they never wrap on a 58 mm roll), normal weight,
+    // only 0.5 pt bigger than the other small text.
     final style = _regular != null
-        ? pw.TextStyle(font: _regular, fontSize: size)
-        : pw.TextStyle(fontSize: size);
+        ? pw.TextStyle(font: _regular, fontSize: size + 0.5)
+        : pw.TextStyle(fontSize: size + 0.5);
     return pw.Column(children: [
       pw.Text(_footerLine1, style: style, textAlign: pw.TextAlign.center),
       pw.Text(_footerLine2, style: style, textAlign: pw.TextAlign.center),
+      pw.Text(_footerLine3, style: style, textAlign: pw.TextAlign.center),
     ]);
+  }
+
+  /// The shop's numbers that are filled in (phone 1, phone 2).
+  List<String> _phones(AppSettings s) =>
+      ShopContactService.instance.numbers(s.phone);
+
+  /// "Tel: 0300... / 0321..." under the address; nothing if no number.
+  pw.Widget _topPhones(AppSettings s, pw.TextStyle style) {
+    final p = _phones(s);
+    if (p.isEmpty) return pw.SizedBox();
+    return pw.Text('Tel: ${p.join('  /  ')}',
+        style: style, textAlign: pw.TextAlign.center);
   }
 
   /// Saves a PDF in the Documents folder AND opens it, so the receipt can be
@@ -569,6 +583,7 @@ class ReceiptService {
                 if (s.address.isNotEmpty)
                   pw.Text('Address: ${s.address}',
                       style: n(6.5), textAlign: pw.TextAlign.center),
+                _topPhones(s, n(7)),
                 pw.Divider(thickness: 0.5, height: 5),
                 pw.Text('KATA PAYMENT RECEIPT',
                     style: b(9), textAlign: pw.TextAlign.center),
@@ -611,9 +626,6 @@ class ReceiptService {
                     style: b(8), textAlign: pw.TextAlign.center),
                 pw.Text('Payment recorded successfully.',
                     style: n(7), textAlign: pw.TextAlign.center),
-                if (s.phone.isNotEmpty)
-                  pw.Text('Contact: ${s.phone}',
-                      style: n(7), textAlign: pw.TextAlign.center),
                 pw.SizedBox(height: 3),
                 _footer(6),
               ]);
@@ -667,7 +679,8 @@ class ReceiptService {
                                 fit: pw.BoxFit.contain),
                           ),
                         pw.Text(s.businessName, style: b(18)),
-                        if (s.phone.isNotEmpty) pw.Text(s.phone, style: n(10)),
+                        if (_phones(s).isNotEmpty)
+                          pw.Text(_phones(s).join('  /  '), style: n(10)),
                         if (s.address.isNotEmpty)
                           pw.Text(s.address, style: n(9)),
                       ]),

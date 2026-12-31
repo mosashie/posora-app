@@ -280,12 +280,20 @@ class _BusinessProfileSection extends StatelessWidget {
       const SizedBox(height: 12),
       Row(children: [
         Expanded(
-            child: _field('Phone', ctrl.phoneCtrl,
+            child: _field('Phone 1', ctrl.phoneCtrl,
                 hint: '03XX-XXXXXXX', type: TextInputType.phone)),
         const SizedBox(width: 14),
         Expanded(
+            child: _field('Phone 2 (optional)', ctrl.phone2Ctrl,
+                hint: '03XX-XXXXXXX', type: TextInputType.phone)),
+      ]),
+      const SizedBox(height: 12),
+      Row(children: [
+        Expanded(
             child: _field('Email', ctrl.emailCtrl,
                 hint: 'business@email.com', type: TextInputType.emailAddress)),
+        const SizedBox(width: 14),
+        const Expanded(child: SizedBox()),
       ]),
       const SizedBox(height: 12),
       Row(children: [

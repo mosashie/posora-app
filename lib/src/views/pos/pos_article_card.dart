@@ -14,7 +14,7 @@ import 'package:get/get.dart';
 import 'package:posora/src/controllers/pos_controller.dart';
 import 'package:posora/src/models/app_models.dart';
 import 'package:posora/src/models/receiving_models.dart';
-import 'package:posora/src/services/price_code_service.dart';
+import 'package:posora/src/views/pos/cost_text.dart';
 import 'package:posora/src/theme/ai_app_theme.dart';
 
 /// The scan view: one big card per article, newest on top.
@@ -73,7 +73,6 @@ class _ArticleBigCard extends StatelessWidget {
       final cartLines = ctrl.cart.toList();
       final line = cartLines.firstWhereOrNull((c) => c.product.id == p.id);
       final price = line?.effectivePrice ?? p.price;
-      final code = PriceCodeService.instance.encode(p.costPrice);
 
       double inCart(ProductModel v) => cartLines
           .where((c) => c.product.id == v.id)
@@ -145,13 +144,8 @@ class _ArticleBigCard extends StatelessWidget {
                       color: C.text,
                       fontSize: 24,
                       fontWeight: FontWeight.w800)),
-              if (code.isNotEmpty)
-                Text(code,
-                    style: const TextStyle(
-                        color: AppColors.orange,
-                        fontSize: 15,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: 1.2)),
+              const SizedBox(height: 2),
+              CostText(p.costPrice, size: 15),
             ]),
           ]),
           const SizedBox(height: 10),
@@ -181,58 +175,70 @@ class _ArticleBigCard extends StatelessWidget {
             const SizedBox(height: 14),
             Divider(height: 1, color: C.cardBorder),
             const SizedBox(height: 12),
+            // A real table: header row, one row per colour, lines between
+            // every column and row.
             SingleChildScrollView(
               scrollDirection: Axis.horizontal,
-              child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
+              child: Builder(builder: (_) {
+                final widths = <double>[
+                  if (showColour) _nameW,
+                  for (final _ in sizes) _cellW,
+                  if (showTotal) _totW,
+                ];
+                Widget row(List<Widget> cells,
+                        {bool header = false, bool lastRow = false}) =>
                     Row(children: [
-                      if (showColour) _head('', _nameW),
-                      for (final s in sizes)
-                        _head(s.isEmpty ? 'Left' : s, _cellW),
-                      if (showTotal) _head('Total', _totW),
-                    ]),
-                    for (final ck in colourKeys)
-                      Row(children: [
+                      for (var i = 0; i < cells.length; i++)
+                        _bc(cells[i], widths[i],
+                            header: header,
+                            lastCol: i == cells.length - 1,
+                            lastRow: lastRow),
+                    ]);
+                return Container(
+                  clipBehavior: Clip.antiAlias,
+                  decoration: BoxDecoration(
+                      border: Border.all(color: C.cardBorder),
+                      borderRadius: BorderRadius.circular(8)),
+                  child: Column(children: [
+                    row([
+                      if (showColour) _headText('Colour'),
+                      for (final s in sizes) _headText(s.isEmpty ? 'Left' : s),
+                      if (showTotal) _headText('Total'),
+                    ], header: true),
+                    for (var r = 0; r < colourKeys.length; r++)
+                      row([
                         if (showColour)
-                          SizedBox(
-                              width: _nameW,
-                              child: Text(
-                                  colourNames[ck]!.isEmpty
-                                      ? '—'
-                                      : colourNames[ck]!,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                      color: C.text,
-                                      fontSize: 13.5,
-                                      fontWeight: FontWeight.w600))),
+                          _nameText(colourNames[colourKeys[r]]!.isEmpty
+                              ? '—'
+                              : colourNames[colourKeys[r]]!),
                         for (final s in sizes)
                           _cell(
                             p,
                             variants
                                 .where((v) =>
-                                    v.color.trim().toLowerCase() == ck &&
+                                    v.color.trim().toLowerCase() ==
+                                        colourKeys[r] &&
                                     v.size.trim() == s)
                                 .toList(),
                             left,
                             inCart,
                           ),
                         if (showTotal)
-                          SizedBox(
-                              width: _totW,
+                          Center(
                               child: Text(
                                   fmtQty(variants
                                       .where((v) =>
-                                          v.color.trim().toLowerCase() == ck)
+                                          v.color.trim().toLowerCase() ==
+                                          colourKeys[r])
                                       .fold<double>(0, (a, v) => a + left(v))),
-                                  textAlign: TextAlign.center,
                                   style: TextStyle(
                                       color: C.textSub,
                                       fontSize: 13.5,
                                       fontWeight: FontWeight.w700))),
-                      ]),
+                      ], lastRow: r == colourKeys.length - 1),
                   ]),
+                );
+              }),
             ),
           ],
         ]),
@@ -245,17 +251,43 @@ class _ArticleBigCard extends StatelessWidget {
       ? AppColors.red
       : (qty <= low ? AppColors.orange : C.text);
 
-  Widget _head(String t, double w) => SizedBox(
+  /// One table cell with a line on its right and bottom side.
+  Widget _bc(Widget child, double w,
+      {bool header = false, bool lastCol = false, bool lastRow = false}) {
+    final line = BorderSide(color: C.cardBorder);
+    return Container(
       width: w,
-      child: Padding(
-        padding: const EdgeInsets.only(bottom: 6),
+      height: header ? 32 : 42,
+      decoration: BoxDecoration(
+        color: header ? C.bg : null,
+        border: Border(
+          right: lastCol ? BorderSide.none : line,
+          bottom: lastRow ? BorderSide.none : line,
+        ),
+      ),
+      child: child,
+    );
+  }
+
+  Widget _headText(String t) => Center(
         child: Text(t,
-            textAlign: TextAlign.center,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
-                color: C.textSub, fontSize: 12, fontWeight: FontWeight.w600)),
-      ));
+                color: C.textSub, fontSize: 12, fontWeight: FontWeight.w700)),
+      );
+
+  Widget _nameText(String t) => Align(
+        alignment: Alignment.centerLeft,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          child: Text(t,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                  color: C.text, fontSize: 13.5, fontWeight: FontWeight.w600)),
+        ),
+      );
 
   /// One size: how many are left. Display only, no tap.
   Widget _cell(
@@ -265,56 +297,48 @@ class _ArticleBigCard extends StatelessWidget {
     double Function(ProductModel) inCart,
   ) {
     if (items.isEmpty) {
-      return SizedBox(
-          width: _cellW,
-          height: 40,
-          child: Center(
-              child: Text('–',
-                  style: TextStyle(color: C.textMuted, fontSize: 13))));
+      return Center(
+          child: Text('–', style: TextStyle(color: C.textMuted, fontSize: 13)));
     }
     final qty = items.fold<double>(0, (s, v) => s + left(v));
     final inC = items.fold<double>(0, (s, v) => s + inCart(v));
     final isScanned = items.any((v) => v.id == scanned.id);
-    return SizedBox(
-      width: _cellW,
-      height: 40,
-      child: Stack(children: [
-        Container(
-          margin: const EdgeInsets.all(3),
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            color: isScanned ? AppColors.primary : C.bg,
-            borderRadius: BorderRadius.circular(8),
-          ),
-          child: Text(fmtQty(qty),
-              style: TextStyle(
-                  color: isScanned
-                      ? Colors.white
-                      : _stockColor(qty, items.first.lowStockAlert),
-                  fontSize: 14,
-                  fontWeight: FontWeight.w700)),
+    return Stack(children: [
+      Container(
+        margin: const EdgeInsets.all(4),
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: isScanned ? AppColors.primary : null,
+          borderRadius: BorderRadius.circular(6),
         ),
-        if (inC > 0)
-          Positioned(
-            top: 0,
-            right: 0,
-            child: Container(
-              constraints: const BoxConstraints(minWidth: 16),
-              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
-              decoration: BoxDecoration(
-                color: AppColors.primary,
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: C.card, width: 1.2),
-              ),
-              child: Text(fmtQty(inC),
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 9,
-                      fontWeight: FontWeight.w800)),
+        child: Text(fmtQty(qty),
+            style: TextStyle(
+                color: isScanned
+                    ? Colors.white
+                    : _stockColor(qty, items.first.lowStockAlert),
+                fontSize: 14,
+                fontWeight: FontWeight.w700)),
+      ),
+      if (inC > 0)
+        Positioned(
+          top: 1,
+          right: 1,
+          child: Container(
+            constraints: const BoxConstraints(minWidth: 16),
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+            decoration: BoxDecoration(
+              color: AppColors.primary,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: C.card, width: 1.2),
             ),
+            child: Text(fmtQty(inC),
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 9,
+                    fontWeight: FontWeight.w800)),
           ),
-      ]),
-    );
+        ),
+    ]);
   }
 }

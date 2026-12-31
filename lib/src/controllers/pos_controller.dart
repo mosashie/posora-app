@@ -161,7 +161,11 @@ class PosController extends GetxController {
   /// The "held carts" list (R).
   final showHeldModal = false.obs;
 
+  /// The "selling below cost" warning is on screen.
+  final costWarnOpen = false.obs;
+
   bool get anyModalOpen =>
+      costWarnOpen.value ||
       showPaymentModal.value ||
       showNumpad.value ||
       showReceiptModal.value ||
@@ -611,6 +615,19 @@ class PosController extends GetxController {
   /// What the goods in the cart cost the shop.
   double get cartCost =>
       cart.fold(0.0, (s, i) => s + i.product.costPrice * i.quantity);
+
+  /// Cart lines sold for less than they cost the shop (a lowered price and
+  /// the bill discount both count). Empty while returning goods.
+  List<CartItem> get belowCostLines {
+    if (returnMode.value) return const [];
+    final sub = subtotal;
+    final keep = sub <= 0 ? 1.0 : 1 - discountAmount / sub;
+    return cart
+        .where((i) =>
+            i.product.costPrice > 0 &&
+            i.subtotal * keep + 0.5 < i.product.costPrice * i.quantity)
+        .toList();
+  }
 
   List<CustomerModel> get filteredCustomers {
     if (customerSearch.value.isEmpty) return customers.toList();

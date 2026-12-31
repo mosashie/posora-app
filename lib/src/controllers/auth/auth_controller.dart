@@ -10,6 +10,7 @@ import 'package:posora/db/user_dao.dart';
 import 'package:posora/src/controllers/dashboard_controller.dart';
 import 'package:posora/src/models/user_model.dart';
 import 'package:posora/src/services/password_service.dart';
+import 'package:posora/src/services/remember_user_service.dart';
 import 'package:posora/utils/utils.dart';
 
 /// Result of a login try: [error] is null on success.
@@ -141,7 +142,10 @@ class AuthController extends GetxController {
 
   // ── Login / logout ────────────────────────────────────────────────────────
 
-  Future<LoginResult> login(String username, String password) async {
+  /// [remember] = keep the username on this PC so the next login form is
+  /// filled (until logout). The password is never kept.
+  Future<LoginResult> login(String username, String password,
+      {bool remember = false}) async {
     final now = DateTime.now();
     if (_lockedUntil != null && now.isBefore(_lockedUntil!)) {
       final s = _lockedUntil!.difference(now).inSeconds + 1;
@@ -173,6 +177,11 @@ class AuthController extends GetxController {
     _failed = 0;
     _lockedUntil = null;
     await _dao.touchLastLogin(u.id);
+    if (remember) {
+      await RememberUserService.save(uname);
+    } else {
+      await RememberUserService.clear();
+    }
     _openSession(u.copyWith(lastLogin: DateTime.now()));
     return const LoginResult.ok();
   }
@@ -183,6 +192,7 @@ class AuthController extends GetxController {
   }
 
   void logout() {
+    RememberUserService.clear(); // logging out forgets the username
     currentUser.value = null;
     users.clear();
     try {

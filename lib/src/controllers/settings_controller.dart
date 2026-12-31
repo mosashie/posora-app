@@ -1,4 +1,5 @@
 import 'package:posora/src/services/receipt_paper_service.dart';
+import 'package:posora/src/services/shop_contact_service.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:posora/db/database_services.dart';
@@ -95,6 +96,7 @@ class SettingsController extends GetxController {
   late final TextEditingController businessNameCtrl;
   late final TextEditingController ownerNameCtrl;
   late final TextEditingController phoneCtrl;
+  late final TextEditingController phone2Ctrl; // second number (optional)
   late final TextEditingController addressCtrl;
   late final TextEditingController taxNumberCtrl;
   late final TextEditingController emailCtrl;
@@ -110,6 +112,8 @@ class SettingsController extends GetxController {
     businessNameCtrl = TextEditingController(text: businessName.value);
     ownerNameCtrl = TextEditingController(text: ownerName.value);
     phoneCtrl = TextEditingController(text: businessPhone.value);
+    phone2Ctrl =
+        TextEditingController(text: ShopContactService.instance.phone2.value);
     addressCtrl = TextEditingController(text: businessAddress.value);
     taxNumberCtrl = TextEditingController(text: taxNumber.value);
     emailCtrl = TextEditingController(text: businessEmail.value);
@@ -158,6 +162,8 @@ class SettingsController extends GetxController {
     businessNameCtrl.text = s.businessName;
     ownerNameCtrl.text = s.ownerName;
     phoneCtrl.text = s.phone;
+    await ShopContactService.instance.load();
+    phone2Ctrl.text = ShopContactService.instance.phone2.value;
     addressCtrl.text = s.address;
     taxNumberCtrl.text = s.taxNumber;
     emailCtrl.text = businessEmail.value;
@@ -201,6 +207,7 @@ class SettingsController extends GetxController {
       taxNumber.value = taxNumberCtrl.text.trim();
       businessEmail.value = emailCtrl.text.trim();
       await _persist();
+      await ShopContactService.instance.save(phone2Ctrl.text);
 
       // Read it back — never tell the user "Saved" unless it really is.
       final saved = await _db.getSettings();
@@ -440,6 +447,7 @@ class SettingsController extends GetxController {
     businessNameCtrl.dispose();
     ownerNameCtrl.dispose();
     phoneCtrl.dispose();
+    phone2Ctrl.dispose();
     addressCtrl.dispose();
     taxNumberCtrl.dispose();
     emailCtrl.dispose();

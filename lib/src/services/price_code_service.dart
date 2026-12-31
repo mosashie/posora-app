@@ -50,7 +50,7 @@ class PriceCodeService {
   /// Obx rebuild by themselves when this changes.
   final RxList<String> digits = List<String>.from(defaultDigits).obs;
 
-  /// Turned off = nothing is shown anywhere.
+  /// Turned off = the real cost is shown in quiet gray instead of the code.
   final RxBool enabled = true.obs;
 
   bool _listening = false;
@@ -146,6 +146,16 @@ class PriceCodeService {
 
   Future<void> resetToDefault() async {
     await save(defaultDigits);
+  }
+
+  /// What the POS shows for a cost price: the private code when the feature
+  /// is ON, the real cost (whole rupees) when it is OFF. Empty for 0.
+  /// The screens draw the real cost in a quiet gray (see CostText).
+  String costText(double amount) {
+    if (enabled.value) return encodeWith(digits, amount);
+    if (amount.isNaN || amount.isInfinite) return '';
+    final whole = amount.round();
+    return whole <= 0 ? '' : whole.toString();
   }
 
   /// Whole-rupee amount written in code. Empty when off or the amount is 0.

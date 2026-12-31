@@ -148,7 +148,7 @@ class _PriceCodeSectionState extends State<PriceCodeSection> {
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       Obx(() => Row(children: [
             Expanded(
-                child: Text('Show the price code on the POS',
+                child: Text('Show the price code on the POS (off = real cost in quiet gray)',
                     style: TextStyle(
                         color: C.text,
                         fontSize: 13,

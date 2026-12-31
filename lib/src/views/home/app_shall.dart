@@ -1,6 +1,8 @@
 import 'package:posora/src/views/audit/audit_info_screen.dart';
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:posora/src/services/sidebar_service.dart';
 import 'package:get/get.dart';
 import 'package:posora/src/controllers/auth/auth_controller.dart';
 import 'package:posora/src/controllers/customer_controller.dart';
@@ -52,6 +54,7 @@ class AppShell extends StatelessWidget {
 
     final ctrl = Get.find<DashboardController>();
     final auth = Get.find<AuthController>();
+    SidebarService.instance.bind(ctrl.selectedNavIndex);
 
     // If the screen we are on is not allowed for this user (fresh login, or
     // the Super Admin just changed their permissions), jump to the first
@@ -81,20 +84,43 @@ class AppShell extends StatelessWidget {
         return _mobileShell(ctrl);
       }
 
-      return Scaffold(
-        backgroundColor: Colors.transparent,
-        body: Column(
-          children: [
-            const LanOfflineBanner(),
-            Expanded(
-              child: Row(
-                children: [
-                  AppSidebar(),
-                  Expanded(child: _screenFor(ctrl.selectedNavIndex.value)),
-                ],
+      final side = SidebarService.instance;
+      return CallbackShortcuts(
+        bindings: {
+          const SingleActivator(LogicalKeyboardKey.keyB, control: true):
+              side.toggle,
+          const SingleActivator(LogicalKeyboardKey.keyB, meta: true):
+              side.toggle,
+        },
+        child: Scaffold(
+          backgroundColor: Colors.transparent,
+          body: Column(
+            children: [
+              const LanOfflineBanner(),
+              Expanded(
+                child: Row(
+                  children: [
+                    // The menu slides away so the screen can be bigger.
+                    Obx(() => ClipRect(
+                          child: AnimatedContainer(
+                            duration: const Duration(milliseconds: 160),
+                            curve: Curves.easeOut,
+                            width: side.collapsed.value ? 0 : 220,
+                            child: OverflowBox(
+                              alignment: Alignment.centerLeft,
+                              minWidth: 220,
+                              maxWidth: 220,
+                              child: AppSidebar(),
+                            ),
+                          ),
+                        )),
+                    const SidebarToggleTab(),
+                    Expanded(child: _screenFor(ctrl.selectedNavIndex.value)),
+                  ],
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       );
     });
@@ -207,5 +233,35 @@ class _NoAccess extends StatelessWidget {
             style: TextStyle(color: C.textMuted, fontSize: 12)),
       ]),
     );
+  }
+}
+
+
+/// The thin tab between the menu and the screen: hides / shows the menu.
+class SidebarToggleTab extends StatelessWidget {
+  const SidebarToggleTab({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final side = SidebarService.instance;
+    return Obx(() {
+      final hidden = side.collapsed.value;
+      return Tooltip(
+        message: hidden ? 'Show menu (Ctrl+B)' : 'Hide menu (Ctrl+B)',
+        child: InkWell(
+          onTap: side.toggle,
+          child: Container(
+            width: 22,
+            color: C.sidebar,
+            padding: const EdgeInsets.only(top: 14),
+            alignment: Alignment.topCenter,
+            child: Icon(
+                hidden ? Icons.menu_rounded : Icons.chevron_left_rounded,
+                size: 20,
+                color: C.textSub),
+          ),
+        ),
+      );
+    });
   }
 }

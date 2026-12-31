@@ -3,7 +3,7 @@
 // Builds barcode label PDFs and sends them to the printer.
 //
 //   • Roll labels  — one label per page (thermal / sticker label printers):
-//                    50×30 mm or 40×30 mm
+//                    50×30, 40×30, 60×40 or 75×50 mm
 //   • A4 sheet     — 4 × 10 labels (48×27 mm) on a normal A4 sticker sheet
 //
 // One barcode can be printed many times: each LabelItem has a [copies]
@@ -28,10 +28,13 @@ import 'package:sqflite/sqflite.dart' show ConflictAlgorithm;
 import 'package:posora/db/database_helper.dart';
 import 'package:posora/src/controllers/settings_controller.dart';
 import 'package:posora/src/utils/barcode_utils.dart';
+import 'package:posora/src/utils/code128.dart';
 
 enum LabelLayout {
   roll50x30('Roll 50 × 30 mm', 50, 30, false),
   roll40x30('Roll 40 × 30 mm', 40, 30, false),
+  roll60x40('Roll 60 × 40 mm', 60, 40, false),
+  roll75x50('Roll 75 × 50 mm', 75, 50, false),
   a4Sheet('A4 sheet (4 × 10)', 48, 27, true),
   custom('Custom size', 50, 30, false);
 
@@ -44,6 +47,7 @@ enum LabelLayout {
 
 /// The label designs the user can pick from when printing.
 enum LabelDesign {
+  scanSafe('Scan-safe', 'Big barcode and big text, easy to scan (recommended)'),
   simple('Simple', 'Name, price and barcode'),
   standard('Standard', 'Barcode with number, article, colour, price, size'),
   sticker('Shoe-box sticker', 'Store name, short barcode, big size'),
@@ -159,7 +163,7 @@ class LabelService {
 
   /// Design used when the user has not picked one yet.
   LabelDesign get defaultDesign =>
-      _isVariantStore ? LabelDesign.standard : LabelDesign.simple;
+      _isVariantStore ? LabelDesign.scanSafe : LabelDesign.simple;
 
   LabelDesign? _picked;
 
@@ -200,6 +204,11 @@ class LabelService {
   LabelLayout defaultLayout = LabelLayout.roll50x30;
   bool defaultShowPrice = true;
   bool defaultShowStore = true;
+
+  /// Dots per inch of the label printer (most are 203; some are 300). The
+  /// barcode bars are drawn as a whole number of printer dots so they print
+  /// sharp and scan well.
+  int printerDpi = 203;
   static const _defaultsKey = 'label_defaults';
 
   Future<void> _loadDefaults() async {
@@ -215,16 +224,19 @@ class LabelService {
       }
       defaultShowPrice = j['showPrice'] != false;
       defaultShowStore = j['showStore'] != false;
+      final d = j['dpi'];
+      if (d is int && (d == 203 || d == 300)) printerDpi = d;
     } catch (e) {
       debugPrint('[labels] load defaults failed: $e');
     }
   }
 
   Future<void> saveDefaults(
-      {LabelLayout? layout, bool? showPrice, bool? showStore}) async {
+      {LabelLayout? layout, bool? showPrice, bool? showStore, int? dpi}) async {
     if (layout != null) defaultLayout = layout;
     if (showPrice != null) defaultShowPrice = showPrice;
     if (showStore != null) defaultShowStore = showStore;
+    if (dpi != null) printerDpi = dpi;
     try {
       final db = await DatabaseHelper.instance.database;
       await db.insert(
@@ -235,6 +247,7 @@ class LabelService {
               'layout': defaultLayout.name,
               'showPrice': defaultShowPrice,
               'showStore': defaultShowStore,
+              'dpi': printerDpi,
             })
           },
           conflictAlgorithm: ConflictAlgorithm.replace);
@@ -343,9 +356,15 @@ class LabelService {
 
   /// The barcode, with its number printed underneath (digits = true).
   pw.Widget _bars(LabelItem it, double s,
-      {bool digits = true, double hPad = 1.5}) {
+      {bool digits = true, double hPad = 1.5, bool bigDigits = false}) {
     final code = it.barcode.trim();
     if (code.isEmpty) return pw.SizedBox();
+    // Normal text codes (our article-colour-size barcodes): drawn by us,
+    // sharp and as thick as the label allows.
+    if (!BarcodeUtils.isValidEan13(code) && Code128.canEncode(code)) {
+      return _crispBars(code, s,
+          digits: digits, hPad: hPad, bigDigits: bigDigits);
+    }
     final bc = BarcodeUtils.isValidEan13(code) ? Barcode.ean13() : Barcode.code128();
     if (!_canDraw(bc, code)) {
       return pw.Center(child: _fit(_txt(code, 9 * s)));
@@ -359,6 +378,76 @@ class LabelService {
         textStyle: pw.TextStyle(fontSize: 6.5 * s),
         textPadding: 0.6 * s,
       ),
+    );
+  }
+
+  /// Code 128 drawn bar by bar. Every bar is a WHOLE number of printer dots
+  /// (203 dpi: 2 dots = 0.25 mm), so nothing is blurred or uneven, and the
+  /// bars are as thick as the label width allows. A free zone is kept on
+  /// both sides, and the bars use the full height of their box.
+  pw.Widget _crispBars(String code, double s,
+      {required bool digits, required double hPad, bool bigDigits = false}) {
+    final bits = Code128.modules(code);
+    final dpi = printerDpi.toDouble();
+    return pw.Padding(
+      padding: pw.EdgeInsets.symmetric(horizontal: hPad * 0.4 * s * _mm),
+      child: pw.Column(
+          crossAxisAlignment: pw.CrossAxisAlignment.stretch,
+          children: [
+            pw.Expanded(
+              child: pw.CustomPaint(
+                size: const PdfPoint(double.infinity, double.infinity),
+                painter: (PdfGraphics canvas, PdfPoint size) {
+                  final dot = 72.0 / dpi; // one printer dot, in points
+                  const quiet = 6; // free modules kept at each end
+                  final availDots = (size.x / dot).floor();
+                  var k = availDots ~/ (bits.length + 2 * quiet);
+                  var fitted = true;
+                  if (k < 1) {
+                    k = 1;
+                    fitted = false;
+                  }
+                  var mod = k * dot;
+                  if (bits.length * mod > size.x) {
+                    // label too narrow: shrink to fit (less sharp)
+                    mod = size.x / bits.length;
+                    fitted = false;
+                  }
+                  final width = bits.length * mod;
+                  var x0 = (size.x - width) / 2;
+                  if (fitted) x0 = (x0 / dot).floor() * dot;
+                  canvas.setFillColor(PdfColors.black);
+                  var i = 0;
+                  while (i < bits.length) {
+                    if (bits.codeUnitAt(i) == 49) {
+                      var j = i;
+                      while (j < bits.length && bits.codeUnitAt(j) == 49) {
+                        j++;
+                      }
+                      canvas.drawRect(x0 + i * mod, 0, (j - i) * mod, size.y);
+                      i = j;
+                    } else {
+                      i++;
+                    }
+                  }
+                  canvas.fillPath();
+                },
+              ),
+            ),
+            if (digits && bigDigits) ...[
+              // Scan-safe label: a little air under the bars, then the
+              // number big and bold so it can be read (and typed) easily.
+              pw.SizedBox(height: 0.7 * s * _mm),
+              pw.Container(
+                  height: 4.8 * s * _mm,
+                  alignment: pw.Alignment.center,
+                  child: _fit(_txt(code, 12 * s, bold: true))),
+            ] else if (digits)
+              pw.Container(
+                  height: 3.4 * s * _mm,
+                  alignment: pw.Alignment.center,
+                  child: _fit(_txt(code, 9 * s, bold: true))),
+          ]),
     );
   }
 
@@ -402,6 +491,23 @@ class LabelService {
     final white = PdfColors.white;
 
     switch (design) {
+      // ── 0 ── scan-safe: store name on top, then a long barcode of normal
+      //        height, then the number in big bold digits, then the rest
+      case LabelDesign.scanSafe:
+        return _frame(
+            layout,
+            s,
+            _col([
+              if (store.isNotEmpty) _ex(3, _fit(_txt(store, 11 * s, bold: true))),
+              pw.SizedBox(height: 0.8 * s * _mm),
+              _ex(9, _bars(it, s, digits: true, hPad: 1, bigDigits: true)),
+              pw.SizedBox(height: 0.8 * s * _mm),
+              _ex(4, _pair(art, colour, lSize: 14 * s, lBold: true, rSize: 13 * s)),
+              _ex(5, _pair(priceTxt, size, lSize: 15 * s, lBold: true, rSize: 20 * s)),
+            ]),
+            padH: 1.6,
+            padV: 1.0);
+
       // ── 1 ── name, price and barcode (the old general-store label)
       case LabelDesign.simple:
         return _frame(
@@ -472,6 +578,7 @@ class LabelService {
             layout,
             s,
             _col([
+              if (store.isNotEmpty) _ex(2, _fit(_txt(store, 8 * s, bold: true))),
               _ex(
                   12,
                   pw.Row(
@@ -510,6 +617,7 @@ class LabelService {
             layout,
             s,
             _col([
+              if (store.isNotEmpty) _ex(2, _fit(_txt(store, 8 * s, bold: true))),
               _ex(3, _fit(_txt(art, 9 * s))),
               _ex(11, _bars(it, s)),
               if (priceTxt.isNotEmpty)
@@ -548,6 +656,7 @@ class LabelService {
                               border: pw.Border.all(
                                   color: PdfColors.black, width: 0.9)),
                           child: _col([
+              if (store.isNotEmpty) _ex(2, _fit(_txt(store, 8 * s, bold: true))),
                             _ex(
                                 4,
                                 pw.Container(
@@ -580,6 +689,7 @@ class LabelService {
             layout,
             s,
             _col([
+              if (store.isNotEmpty) _ex(2, _fit(_txt(store, 8 * s, bold: true))),
               _ex(
                   7,
                   pw.Row(
@@ -624,6 +734,7 @@ class LabelService {
             layout,
             s,
             _col([
+              if (store.isNotEmpty) _ex(2, _fit(_txt(store, 8 * s, bold: true))),
               if (colour.isNotEmpty || size.isNotEmpty)
                 _ex(
                     4,
@@ -651,6 +762,7 @@ class LabelService {
             layout,
             s,
             _col([
+              if (store.isNotEmpty) _ex(2, _fit(_txt(store, 8 * s, bold: true))),
               _ex(4, _pair(art, size, lSize: 12 * s, lBold: true, rSize: 14 * s)),
               _ex(3, _pair(colour, priceTxt, lSize: 10 * s, lBold: true, rSize: 11 * s, lf: 1, rf: 1)),
               _ex(9, _bars(it, s)),
@@ -775,6 +887,29 @@ class LabelService {
       debugPrint('❌ label print failed: $e\n$st');
       _err('Label print failed', e.toString());
     }
+  }
+
+  /// One test label with the saved design, size and printer dpi, to check
+  /// that the shop scanner reads it (Settings → Barcodes & Labels).
+  Future<void> printTestLabel() async {
+    await _loadFonts();
+    await printLabels(
+      items: [
+        LabelItem(
+            name: 'Test Shoe',
+            price: 1199,
+            unit: 'pcs',
+            barcode: '411085-GY-17',
+            copies: 2,
+            article: 'SQ-31',
+            color: 'Grey',
+            size: '17'),
+      ],
+      choice: LayoutChoice(
+          layout: defaultLayout,
+          showPrice: defaultShowPrice,
+          showStore: defaultShowStore),
+    );
   }
 
   Future<void> savePdf({

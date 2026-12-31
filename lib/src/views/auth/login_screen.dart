@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 
 import 'package:posora/src/controllers/auth/auth_controller.dart';
+import 'package:posora/src/services/remember_user_service.dart';
 import 'package:posora/src/theme/ai_app_theme.dart';
 import 'package:posora/src/views/auth/auth_widgets.dart';
 
@@ -23,7 +24,19 @@ class _LoginScreenState extends State<LoginScreen> {
   final _passFocus = FocusNode();
   bool _show = false;
   bool _busy = false;
+  bool _remember = true;
   String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    // A username saved on this PC fills the form: only the password is left.
+    RememberUserService.load().then((name) {
+      if (!mounted || name.isEmpty) return;
+      _user.text = name;
+      _passFocus.requestFocus();
+    });
+  }
 
   @override
   void dispose() {
@@ -41,7 +54,8 @@ class _LoginScreenState extends State<LoginScreen> {
     });
     // Let the "Please wait…" paint before the (deliberately slow) hash runs.
     await Future<void>.delayed(const Duration(milliseconds: 30));
-    final r = await AuthController.to.login(_user.text, _pass.text);
+    final r = await AuthController.to
+        .login(_user.text, _pass.text, remember: _remember);
     if (!mounted) return;
     if (r.ok) return; // AuthGate swaps to the app by itself
     setState(() {
@@ -65,8 +79,7 @@ class _LoginScreenState extends State<LoginScreen> {
           textInputAction: TextInputAction.next,
           onSubmitted: (_) => _passFocus.requestFocus(),
           style: TextStyle(color: C.text),
-          decoration:
-              authDeco('Username', icon: Icons.alternate_email_rounded),
+          decoration: authDeco('Username', icon: Icons.alternate_email_rounded),
         ),
         const SizedBox(height: 12),
         TextField(
@@ -88,7 +101,28 @@ class _LoginScreenState extends State<LoginScreen> {
                 onPressed: () => setState(() => _show = !_show),
               )),
         ),
-        const SizedBox(height: 18),
+        const SizedBox(height: 6),
+        InkWell(
+          borderRadius: BorderRadius.circular(6),
+          onTap: () => setState(() => _remember = !_remember),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            child: Row(children: [
+              SizedBox(
+                width: 22,
+                height: 22,
+                child: Checkbox(
+                    value: _remember,
+                    visualDensity: VisualDensity.compact,
+                    onChanged: (v) => setState(() => _remember = v ?? false)),
+              ),
+              const SizedBox(width: 8),
+              Text('Remember me on this PC',
+                  style: TextStyle(color: C.textSub, fontSize: 12.5)),
+            ]),
+          ),
+        ),
+        const SizedBox(height: 12),
         authPrimaryButton('Log in', _login, busy: _busy),
         const SizedBox(height: 10),
         Center(
@@ -216,14 +250,13 @@ class _RecoverDialogState extends State<_RecoverDialog> {
               Expanded(
                 child: TextButton(
                     onPressed: () => Get.back(),
-                    child: Text('Cancel',
-                        style: TextStyle(color: C.textSub))),
+                    child: Text('Cancel', style: TextStyle(color: C.textSub))),
               ),
               const SizedBox(width: 8),
               Expanded(
                   flex: 2,
-                  child: authPrimaryButton('Reset password', _reset,
-                      busy: _busy)),
+                  child:
+                      authPrimaryButton('Reset password', _reset, busy: _busy)),
             ]),
           ]);
 

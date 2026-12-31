@@ -11,7 +11,7 @@ import 'package:posora/src/utils/scanner_services.dart';
 import 'package:posora/src/views/pos/pos_article_card.dart';
 import 'package:posora/src/views/widget/touch_keyboard.dart';
 
-import 'package:posora/src/services/price_code_service.dart';
+import 'package:posora/src/views/pos/cost_text.dart';
 import 'package:posora/src/services/shortcut_service.dart';
 import 'package:posora/src/utils/recipe_services.dart' show ReceiptService;
 
@@ -28,6 +28,122 @@ class PosScreen extends StatefulWidget {
 class _PosScreenState extends State<PosScreen> {
   Timer? _shortcutTimer;
   DateTime _lastKey = DateTime(2000);
+
+  // ── Below-cost warning ────────────────────────────────────────────────────
+  Worker? _costWatch;
+  Timer? _costTimer;
+  String _costShown = ''; // what the cashier already saw, so no repeat
+
+  /// What is below cost right now (ids + price + qty), '' when nothing.
+  String _costSig(PosController c) => c.belowCostLines
+      .map((i) => '${i.product.id}:${i.effectivePrice}:${i.quantity}')
+      .join('|');
+
+  void _costSoon(PosController c) {
+    _costTimer?.cancel();
+    // Wait until typing stops, so a price typed digit by digit (numpad)
+    // does not warn on the way.
+    _costTimer = Timer(const Duration(milliseconds: 700), () => _costCheck(c));
+  }
+
+  void _costCheck(PosController c) {
+    if (!mounted) return;
+    final sig = _costSig(c);
+    if (sig.isEmpty) {
+      _costShown = ''; // back to normal: warn again next time
+      return;
+    }
+    if (sig == _costShown) return;
+    if (c.anyModalOpen) {
+      _costSoon(c); // try again after the other window closes
+      return;
+    }
+    _costShown = sig;
+    _showBelowCost(c);
+  }
+
+  Future<void> _showBelowCost(PosController c) async {
+    final lines = c.belowCostLines;
+    if (lines.isEmpty) return;
+    c.costWarnOpen.value = true;
+    // true = keep the price, false = change it
+    final keep = await Get.dialog<bool>(
+      AlertDialog(
+        backgroundColor: C.card,
+        shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+            side: const BorderSide(color: AppColors.red, width: 1.5)),
+        title: Row(children: [
+          const Icon(Icons.warning_amber_rounded,
+              color: AppColors.red, size: 30),
+          const SizedBox(width: 10),
+          Expanded(
+              child: Text('You are selling below the cost price',
+                  style: TextStyle(
+                      color: C.text,
+                      fontSize: 17,
+                      fontWeight: FontWeight.w800))),
+        ]),
+        content: SizedBox(
+          width: 380,
+          child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                    'This sale makes a loss on '
+                    '${lines.length == 1 ? 'this item' : 'these items'}:',
+                    style: TextStyle(color: C.textSub, fontSize: 13.5)),
+                const SizedBox(height: 10),
+                for (final i in lines.take(5))
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 4),
+                    child: Row(children: [
+                      const Icon(Icons.circle,
+                          size: 6, color: AppColors.red),
+                      const SizedBox(width: 8),
+                      Expanded(
+                          child: Text(
+                              [
+                                i.product.name,
+                                i.product.color.trim(),
+                                i.product.size.trim()
+                              ].where((e) => e.isNotEmpty).join(' / '),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                  color: C.text,
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w700))),
+                    ]),
+                  ),
+                if (lines.length > 5)
+                  Text('+ ${lines.length - 5} more',
+                      style: TextStyle(color: C.textSub, fontSize: 12.5)),
+              ]),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Get.back(result: false),
+              child: const Text('Change price')),
+          FilledButton(
+              autofocus: true,
+              style: FilledButton.styleFrom(backgroundColor: AppColors.red),
+              onPressed: () => Get.back(result: true),
+              child: const Text('OK, keep this price')),
+        ],
+      ),
+      barrierDismissible: false,
+    );
+    c.costWarnOpen.value = false;
+    if (!mounted) return;
+    if (keep == false && lines.isNotEmpty) {
+      _costShown = ''; // they are fixing it: warn again if still below
+      c.focusPrice(lines.first.product.id);
+    } else {
+      c.focusCash();
+    }
+  }
 
   /// Shortcuts (keys chosen in Settings; default H hold · D discount ·
   /// R recall · / search).  They work while the cursor is NOT in a text box (or
@@ -91,11 +207,19 @@ class _PosScreenState extends State<PosScreen> {
     // typing in other fields (customer name, phone ...) is never touched.
     ScannerService.to.setDefault(pos.onScanResult,
         passThroughTextFields: true, scanField: pos.searchFocus, owner: this);
+    _costWatch = everAll([
+      pos.cart,
+      pos.globalDiscount,
+      pos.discountIsAmount,
+      pos.returnMode,
+    ], (_) => _costSoon(pos));
   }
 
   @override
   void dispose() {
     _shortcutTimer?.cancel();
+    _costTimer?.cancel();
+    _costWatch?.dispose();
     HardwareKeyboard.instance.removeHandler(_onShortcutKey);
     ScannerService.to.clearDefault(owner: this);
     super.dispose();
@@ -421,9 +545,6 @@ class _ProductCardState extends State<_ProductCard>
           final isExpired = widget.product.isExpired;
           final isOut = !ctrl.returnMode.value &&
               (widget.product.stock <= 0 || remaining <= 0 || isExpired);
-          // Read here (inside Obx) so the card follows the Settings key.
-          final code =
-              PriceCodeService.instance.encode(widget.product.costPrice);
 
           return Container(
             decoration: BoxDecoration(
@@ -469,25 +590,17 @@ class _ProductCardState extends State<_ProductCard>
                               ),
                             ],
                             const SizedBox(width: 6),
-                            // Cost price in the shop's private code
-                            // (no title, so a customer cannot tell what it is).
+                            // Cost: private code, or the real cost in quiet
+                            // gray when the price code is off (no title).
                             Expanded(
-                              child: code.isEmpty
-                                  ? const SizedBox.shrink()
-                                  : Align(
-                                      alignment: Alignment.centerRight,
-                                      child: FittedBox(
-                                        fit: BoxFit.scaleDown,
-                                        child: Text(code,
-                                            style: TextStyle(
-                                                color: isOut
-                                                    ? C.textMuted
-                                                    : AppColors.orange,
-                                                fontSize: 19,
-                                                fontWeight: FontWeight.w900,
-                                                letterSpacing: 1)),
-                                      ),
-                                    ),
+                              child: Align(
+                                alignment: Alignment.centerRight,
+                                child: FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: CostText(widget.product.costPrice,
+                                      size: 15),
+                                ),
+                              ),
                             ),
                           ]),
                       const Spacer(),
@@ -507,8 +620,7 @@ class _ProductCardState extends State<_ProductCard>
                                 'Rs ${widget.product.price.toStringAsFixed(0)}'
                                 '${widget.product.isWeighted ? '/${widget.product.unit}' : ''}',
                                 style: TextStyle(
-                                    color:
-                                        isOut ? C.textMuted : AppColors.green,
+                                    color: isOut ? C.textMuted : C.text,
                                     fontSize: 13,
                                     fontWeight: FontWeight.w700)),
                             // ── CHANGED: fmtQty so 19.5 doesn't print 19.500
@@ -740,6 +852,31 @@ class _CustomerSelector extends StatelessWidget {
 
 // ─── Cart items (unchanged) ───────────────────────────────────────────────────
 
+// Table column widths of the cart (Item takes the rest).
+const double _kPriceW = 76;
+const double _kQtyW = 76;
+const double _kAmtW = 52;
+
+/// Extra width a table cell adds around its content (cell padding).
+const double _kPad = 10;
+
+/// One table cell: padding, content placed by [align], a line on its right
+/// side (except the last column).
+Widget _tCell(Widget child,
+        {double? width,
+        bool last = false,
+        Alignment align = Alignment.center}) =>
+    Container(
+      width: width,
+      alignment: align,
+      padding: const EdgeInsets.symmetric(horizontal: _kPad / 2),
+      decoration: BoxDecoration(
+          border: last
+              ? null
+              : Border(right: BorderSide(color: C.cardBorder))),
+      child: child,
+    );
+
 class _CartItems extends StatefulWidget {
   const _CartItems();
   @override
@@ -796,14 +933,44 @@ class _CartItemsState extends State<_CartItems> {
               style: TextStyle(color: C.textMuted, fontSize: 11)),
         ]));
       }
-      return ListView.separated(
-        controller: _sc,
-        padding: const EdgeInsets.symmetric(vertical: 4),
-        itemCount: ctrl.cart.length,
-        separatorBuilder: (_, __) =>
-            Divider(color: C.cardBorder.withOpacity(0.5), height: 1),
-        itemBuilder: (_, i) => _CartRow(
-            key: ValueKey(ctrl.cart[i].product.id), item: ctrl.cart[i]),
+      Widget h(String t, {TextAlign align = TextAlign.center}) => Text(t,
+          textAlign: align,
+          style: TextStyle(
+              color: C.textMuted, fontSize: 10.5, fontWeight: FontWeight.w700));
+      // A real table: outer border, shaded header, a line between every
+      // column and between every row.
+      return Container(
+        margin: const EdgeInsets.fromLTRB(6, 6, 6, 6),
+        clipBehavior: Clip.antiAlias,
+        decoration: BoxDecoration(
+            border: Border.all(color: C.cardBorder),
+            borderRadius: BorderRadius.circular(10)),
+        child: Column(children: [
+          Container(
+            height: 30,
+            color: C.bg,
+            child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              Expanded(
+                  child: _tCell(h('Item', align: TextAlign.left),
+                      align: Alignment.centerLeft)),
+              _tCell(h('Price'), width: _kPriceW + _kPad),
+              _tCell(h('Qty'), width: _kQtyW + _kPad),
+              _tCell(h('Amount'), width: _kAmtW + _kPad, last: true),
+            ]),
+          ),
+          Divider(color: C.cardBorder, height: 1),
+          Expanded(
+            child: ListView.separated(
+              controller: _sc,
+              padding: EdgeInsets.zero,
+              itemCount: ctrl.cart.length,
+              separatorBuilder: (_, __) =>
+                  Divider(color: C.cardBorder, height: 1),
+              itemBuilder: (_, i) => _CartRow(
+                  key: ValueKey(ctrl.cart[i].product.id), item: ctrl.cart[i]),
+            ),
+          ),
+        ]),
       );
     });
   }
@@ -931,161 +1098,139 @@ class _CartRowState extends State<_CartRow> {
         .where((e) => e.isNotEmpty)
         .join(' / ');
 
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      child: Column(children: [
-        // ── name · line total ────────────────────────────────────────────
-        Row(children: [
-          Container(
-              width: 30,
-              height: 30,
-              decoration: BoxDecoration(
-                  color: C.card, borderRadius: BorderRadius.circular(8)),
-              child: Center(
-                  child: Text(item.product.emoji,
-                      style: const TextStyle(fontSize: 16)))),
-          const SizedBox(width: 8),
-          Expanded(
-            child:
-                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(item.product.name,
-                  style: TextStyle(
-                      color: C.text,
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w600),
+    return SizedBox(
+      height: 58,
+      child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        // ── Item ──────────────────────────────────────────────────────
+        Expanded(
+          child: _tCell(align: Alignment.centerLeft, Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+            Text(item.product.name,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                    color: C.text, fontSize: 12.5, fontWeight: FontWeight.w700)),
+            if (variant.isNotEmpty)
+              Text(variant,
+                  style: TextStyle(color: C.textSub, fontSize: 11),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis),
-              if (variant.isNotEmpty)
-                Text(variant,
-                    style: TextStyle(color: C.textSub, fontSize: 11),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis),
-            ]),
-          ),
-          Text('Rs ${item.subtotal.toStringAsFixed(0)}',
-              style: TextStyle(
-                  color: C.text, fontSize: 13, fontWeight: FontWeight.w800)),
-        ]),
-        const SizedBox(height: 6),
-        // ── price box · code · quantity ──────────────────────────────────
-        Row(children: [
+          ])),
+        ),
+        // ── Price (type a new price here, Enter = keep) ───────────────
+        _tCell(
+          width: _kPriceW + _kPad,
           SizedBox(
-            width: 112,
-            height: 38,
-            child: Focus(
-              onKeyEvent: (node, e) {
-                if (e is KeyDownEvent &&
-                    e.logicalKey == LogicalKeyboardKey.escape) {
-                  _resetText();
-                  ctrl.posFocus.requestFocus();
-                  return KeyEventResult.handled;
-                }
-                return KeyEventResult.ignored;
-              },
-              child: TextField(
-                controller: _tc,
-                focusNode: _fn,
-                keyboardType:
-                    const TextInputType.numberWithOptions(decimal: true),
-                inputFormatters: [
-                  FilteringTextInputFormatter.allow(RegExp(r'[\d.]'))
-                ],
-                onEditingComplete: _enter,
-                style: TextStyle(
-                    color: hasCustom ? AppColors.orange : C.text,
-                    fontSize: 16,
-                    fontWeight: FontWeight.w800),
-                decoration: InputDecoration(
-                  isDense: true,
-                  prefixText: 'Rs ',
-                  prefixStyle: TextStyle(
-                      color: C.textSub,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600),
-                  filled: true,
-                  fillColor: C.bg,
-                  contentPadding:
-                      const EdgeInsets.symmetric(horizontal: 8, vertical: 9),
-                  border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(8),
-                      borderSide: BorderSide(color: C.cardBorder)),
-                  enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(8),
-                      borderSide: BorderSide(
-                          color: hasCustom
-                              ? AppColors.orange.withOpacity(0.6)
-                              : C.cardBorder)),
-                  focusedBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(8),
-                      borderSide:
-                          const BorderSide(color: AppColors.primary, width: 2)),
-                ),
+          width: _kPriceW,
+          height: 36,
+          child: Focus(
+            onKeyEvent: (node, e) {
+              if (e is KeyDownEvent &&
+                  e.logicalKey == LogicalKeyboardKey.escape) {
+                _resetText();
+                ctrl.posFocus.requestFocus();
+                return KeyEventResult.handled;
+              }
+              return KeyEventResult.ignored;
+            },
+            child: TextField(
+              controller: _tc,
+              focusNode: _fn,
+              textAlign: TextAlign.center,
+              keyboardType:
+                  const TextInputType.numberWithOptions(decimal: true),
+              inputFormatters: [
+                FilteringTextInputFormatter.allow(RegExp(r'[\d.]'))
+              ],
+              onEditingComplete: _enter,
+              style: TextStyle(
+                  color: hasCustom ? AppColors.orange : C.text,
+                  fontSize: 14.5,
+                  fontWeight: FontWeight.w800),
+              decoration: InputDecoration(
+                isDense: true,
+                filled: true,
+                fillColor: C.bg,
+                contentPadding:
+                    const EdgeInsets.symmetric(horizontal: 6, vertical: 9),
+                suffixIcon: hasCustom
+                    ? GestureDetector(
+                        onTap: () =>
+                            ctrl.setItemCustomPrice(item.product.id, null),
+                        child: Tooltip(
+                            message:
+                                'Back to Rs ${item.product.price.toStringAsFixed(0)}',
+                            child: Icon(Icons.restart_alt_rounded,
+                                size: 16, color: AppColors.orange)),
+                      )
+                    : null,
+                suffixIconConstraints:
+                    const BoxConstraints(minWidth: 22, minHeight: 22),
+                border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(8),
+                    borderSide: BorderSide(color: C.cardBorder)),
+                enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(8),
+                    borderSide: BorderSide(
+                        color: hasCustom
+                            ? AppColors.orange.withOpacity(0.6)
+                            : C.cardBorder)),
+                focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(8),
+                    borderSide:
+                        const BorderSide(color: AppColors.primary, width: 2)),
               ),
             ),
           ),
-          if (hasCustom)
+        )),
+        // ── Qty ───────────────────────────────────────────────────────
+        _tCell(
+          width: _kQtyW + _kPad,
+          Row(mainAxisSize: MainAxisSize.min, children: [
+            _qBtn(Icons.remove_rounded, () => ctrl.decrementQty(item.product.id)),
             GestureDetector(
-              onTap: () => ctrl.setItemCustomPrice(item.product.id, null),
-              child: Padding(
-                padding: const EdgeInsets.only(left: 4),
-                child: Tooltip(
-                    message:
-                        'Back to Rs ${item.product.price.toStringAsFixed(0)}',
-                    child: Icon(Icons.restart_alt_rounded,
-                        size: 18, color: AppColors.orange)),
-              ),
+              onTap: () =>
+                  ctrl.openNumpad('qty_${item.product.id}', item.quantity),
+              child: SizedBox(
+                  width: 30,
+                  child: Text(item.qtyLabel,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                          color: C.text,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w800))),
             ),
-          const SizedBox(width: 8),
-          // cost price in the shop's private code, per line
-          Obx(() {
-            final code =
-                PriceCodeService.instance.encode(item.product.costPrice);
-            if (code.isEmpty) return const SizedBox.shrink();
-            return Container(
-              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-              decoration: BoxDecoration(
-                  color: AppColors.orange.withOpacity(0.12),
-                  borderRadius: BorderRadius.circular(6)),
-              child: Text(code,
-                  style: const TextStyle(
-                      color: AppColors.orange,
-                      fontSize: 13,
-                      fontWeight: FontWeight.w900,
-                      letterSpacing: 0.8)),
-            );
-          }),
-          const Spacer(),
-          _qBtn(Icons.remove_rounded, AppColors.red,
-              () => ctrl.decrementQty(item.product.id)),
-          GestureDetector(
-            onTap: () =>
-                ctrl.openNumpad('qty_${item.product.id}', item.quantity),
-            child: SizedBox(
-                width: 34,
-                child: Text(item.qtyLabel,
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                        color: C.text,
-                        fontSize: 14,
-                        fontWeight: FontWeight.w800))),
+            _qBtn(Icons.add_rounded, () => ctrl.incrementQty(item.product.id)),
+          ]),
+        ),
+        // ── Amount ────────────────────────────────────────────────────
+        _tCell(
+          width: _kAmtW + _kPad,
+          last: true,
+          align: Alignment.centerRight,
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(item.subtotal.toStringAsFixed(0),
+                style: TextStyle(
+                    color: C.text, fontSize: 13.5, fontWeight: FontWeight.w800)),
           ),
-          _qBtn(Icons.add_rounded, AppColors.green,
-              () => ctrl.incrementQty(item.product.id)),
-        ]),
+        ),
       ]),
     );
   }
 
-  Widget _qBtn(IconData icon, Color color, VoidCallback onTap) =>
-      GestureDetector(
+  Widget _qBtn(IconData icon, VoidCallback onTap) => GestureDetector(
         onTap: onTap,
         child: Container(
-            width: 28,
-            height: 28,
+            width: 22,
+            height: 22,
             decoration: BoxDecoration(
-                color: color.withOpacity(0.1),
-                borderRadius: BorderRadius.circular(7)),
-            child: Icon(icon, size: 16, color: color)),
+                color: C.card,
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(color: C.cardBorder)),
+            child: Icon(icon, size: 14, color: C.textSub)),
       );
 }
 
@@ -1098,59 +1243,43 @@ class _CartTotals extends StatelessWidget {
     final ctrl = Get.find<PosController>();
     return Obx(() {
       // Read inside the Obx so these follow the cart and the Settings key.
-      final costCode = PriceCodeService.instance.encode(ctrl.cartCost);
       final isAmt = ctrl.discountIsAmount.value;
       final dv = ctrl.globalDiscount.value;
       final discLabel = isAmt ? 'Rs ${fmtQty(dv)}' : '${fmtQty(dv)}%';
       return Padding(
         padding: const EdgeInsets.fromLTRB(14, 10, 14, 8),
         child: Column(children: [
-          _row('Subtotal', 'Rs ${ctrl.subtotal.toStringAsFixed(0)}', C.textSub),
+          _row('Subtotal', 'Rs ${ctrl.subtotal.toStringAsFixed(0)}', C.text),
           if (ctrl.discountAmount > 0)
             _row(
                 isAmt ? 'Discount' : 'Discount ($discLabel)',
                 '- Rs ${ctrl.discountAmount.toStringAsFixed(0)}',
-                AppColors.green),
+                C.text),
           if (ctrl.taxEnabled.value)
             _row('GST (${ctrl.taxRate.value.toStringAsFixed(0)}%)',
-                '+ Rs ${ctrl.taxAmount.toStringAsFixed(0)}', AppColors.orange),
+                '+ Rs ${ctrl.taxAmount.toStringAsFixed(0)}', C.text),
           Divider(color: C.cardBorder, height: 14),
           Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
             Text('TOTAL',
                 style: TextStyle(
                     color: C.text, fontSize: 14, fontWeight: FontWeight.w700)),
-            // Cost of everything in the cart, in the private price code
-            // (no title).
-            if (costCode.isNotEmpty)
-              Expanded(
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
-                  child: Align(
-                    alignment: Alignment.centerLeft,
-                    child: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 8, vertical: 2),
-                        decoration: BoxDecoration(
-                            color: AppColors.orange.withOpacity(0.12),
-                            borderRadius: BorderRadius.circular(6)),
-                        child: Text(costCode,
-                            style: const TextStyle(
-                                color: AppColors.orange,
-                                fontSize: 17,
-                                fontWeight: FontWeight.w900,
-                                letterSpacing: 1)),
-                      ),
-                    ),
+            // Total cost of the cart (private code, or the real cost in quiet
+            // gray when the price code is off). No title.
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: CostText(ctrl.cartCost, size: 15),
                   ),
                 ),
-              )
-            else
-              const Spacer(),
+              ),
+            ),
             Text('Rs ${ctrl.total.toStringAsFixed(0)}',
-                style: const TextStyle(
-                    color: AppColors.green,
+                style: TextStyle(
+                    color: C.text,
                     fontSize: 20,
                     fontWeight: FontWeight.w800)),
           ]),
